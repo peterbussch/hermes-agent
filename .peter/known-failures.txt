@@ -1,0 +1,21 @@
+# hermes-agent test failures that predate the change under test.
+# One pytest node id (or a whole test file) per line: <id><TAB><note>.
+# .peter/test-new-failures.sh fails only on failures missing from this list and
+# reports listed tests that now pass so the list can shrink.
+#
+# All entries reproduced with scripts/run_tests.sh on main 6a262cb120 (2026-10-04),
+# macOS, the shared venv. Earlier sightings are in the notes.
+tests/agent/test_compaction_prompt_rebuild.py::TestWorkspaceSnapshotPinnedAcrossCompaction::test_agent_that_did_not_build_the_prompt_replays_the_persisted_snapshot	macOS /private/var vs /var tmp path; also failed on clean main 2026-09-27
+tests/agent/test_compaction_prompt_rebuild.py::TestWorkspaceSnapshotPinnedAcrossCompaction::test_binding_the_launch_dir_explicitly_replays_the_pin	macOS /private/var vs /var tmp path; also failed on clean main 2026-09-27
+tests/agent/test_compaction_prompt_rebuild.py::TestWorkspaceSnapshotPinnedAcrossCompaction::test_persisted_prompt_without_a_snapshot_does_not_pin_an_empty_one	macOS /private/var vs /var tmp path; also failed on clean main 2026-09-27
+tests/agent/test_oneshot_footprint.py::test_oneshot_hides_skill_manage_and_skill_authoring_coaching	/private/var tmp path; first recorded 2026-10-04
+tests/agent/test_retry_exhaustion_partial_retention.py::test_terminal_error_keeps_partial_and_collapses_this_turns_trail[401-HTTP 401: invalid api key]	first recorded 2026-10-04; deterministic when run alone
+tests/agent/test_retry_exhaustion_partial_retention.py::test_terminal_error_keeps_partial_and_collapses_this_turns_trail[429-HTTP 429: RequestBurstTooFast \u2014 slow down traffic growth]	first recorded 2026-10-04; deterministic when run alone
+tests/hermes_state/test_cross_vm_fs_wal_refusal.py::TestDetectCrossVmFs::test_only_virtiofs_and_9p_mounts_are_flagged[/data/agent-True]	pre-existing on 2026-10-03 (per-source retention work)
+tests/hermes_state/test_cross_vm_fs_wal_refusal.py::TestDetectCrossVmFs::test_only_virtiofs_and_9p_mounts_are_flagged[/mnt/host/db-True]	pre-existing on 2026-10-03 (per-source retention work)
+tests/hermes_state/test_cross_vm_fs_wal_refusal.py::TestDetectCrossVmFs::test_only_virtiofs_and_9p_mounts_are_flagged[/mnt/my share/db-True]	pre-existing on 2026-10-03 (per-source retention work)
+tests/hermes_state/test_guest_durability_barriers.py::test_guest_barriers_leave_synchronous_alone_when_unset	pre-existing on 2026-10-03 (per-source retention work)
+tests/tools/test_delegate.py::TestDelegateTask::test_child_dedicated_db_follows_parents_db_path	known since the 2026-09 upstream merge
+tests/tools/test_web_providers.py::TestUnconfiguredErrorEnvelopeParity::test_unconfigured_search_emits_top_level_error	fork's ddgs plugin serves zero-credential search; known since the 2026-09 upstream merge
+tests/tools/test_web_tools_config.py::test_xai_only_gate_agrees_with_dispatcher_when_web_xai_plugin_loaded	first recorded 2026-10-04
+tests/tools/test_web_tools_config.py::TestWebSearchErrorHandling::test_search_error_response_does_not_expose_diagnostics	fork's ddgs plugin serves zero-credential search; known since the 2026-09 upstream merge
