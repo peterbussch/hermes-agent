@@ -3181,6 +3181,14 @@ class TelegramAdapter(BasePlatformAdapter):
                 self._disarm_ptb_retry_loop()
                 self._spawn_polling_recovery(loop, self._handle_polling_conflict(error))
             elif self._looks_like_network_error(error):
+                from telegram.error import NetworkError
+                # PTB maps HTTP error replies to a bare NetworkError; transport failures carry a cause.
+                # Its polling loop already retries server replies. A parallel stop/rebuild can wedge on
+                # the final getUpdates acknowledgement. The progress watchdog still bounds persistent failures.
+                if type(error) is NetworkError and error.__cause__ is None:
+                    logger.warning(
+                        "[%s] Telegram API error; PTB polling will retry: %s", self.name, _redact_telegram_error_text(error))
+                    return
                 logger.warning(
                     "[%s] Telegram network error, scheduling reconnect: %s", self.name, _redact_telegram_error_text(error))
                 self._spawn_polling_recovery(loop, self._handle_polling_network_error(error))
