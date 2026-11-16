@@ -104,9 +104,49 @@ Text strings used throughout the CLI interface.
 | Key | Type | Description | Default |
 |-----|------|-------------|---------|
 | `tool_prefix` | string | Character prefixed to tool output lines in the CLI | `┊` |
-| `tool_emojis` | dict | Per-tool emoji overrides for spinners and progress (`{tool_name: emoji}`) | `{}` |
+| `tool_emojis` | dict | Per-tool symbols for spinners, progress and completed tool rows (`{tool_name: emoji}`) | `{}` |
+| `icons` | dict | Replacement symbols for the tool rows, status bar, notices and prompts (see below) | `{}` |
 | `banner_logo` | string | Rich-markup ASCII art logo (replaces the default HERMES_AGENT banner) | `""` |
 | `banner_hero` | string | Rich-markup hero art (replaces the default caduceus art) | `""` |
+
+### Icons (`icons:`)
+
+A flat map of named slots. Each slot you leave out keeps the symbol Hermes prints by default, so a
+skin with no `icons` section looks exactly like stock Hermes. Unknown slot names are ignored.
+Values are short strings; single-width characters keep columns tidy. Completed tool rows pad a
+one-cell symbol so the verb column lines up with the two-cell stock emoji.
+
+Notice slots replace the symbol only when it starts a line the interactive CLI prints (after
+indentation). Messages sent to the gateway, TUI and desktop app keep the stock symbols.
+
+| Area | Slot | Default | Where it shows |
+|------|------|---------|----------------|
+| Tool rows | `tool_default` | `⚡` | Tools with no symbol of their own (per-tool symbols come from `tool_emojis`) |
+| Status bar | `brand` | `☤` | Before the model name; also the "agent busy" prompt marker |
+| | `context_fill` / `context_empty` | `█` / `░` | Context meter cells |
+| | `cache` | `◎` | Cache hit rate |
+| | `latency` / `throughput` | `◷` / `↑` | Average latency and tokens per second |
+| | `elapsed_live` / `elapsed_idle` | `⏱` / `⏲` | Prompt timer while running / stopped |
+| | `idle_since` | `✓` | Time since the last reply |
+| | `compressions` | `🗜️` | Compression count |
+| | `bg_tasks` / `bg_processes` / `bg_subagents` | `▶` / `⚙` / `⛓` | Background work counts |
+| | `git_branch` | `⎇` | Git branch |
+| | `yolo` | `⚠` | Before `YOLO` |
+| | `goal` | `⊙` | Active goal segment and goal status line |
+| | `stash` / `list_cursor` | `📌` / `►` | Prompt stash indicator and stash panel cursor |
+| | `voice` / `recording` / `transcribing` | `🎤` / `●` / `◉` | Voice mode bar and prompt |
+| | `battery` / `charging` | `🔋` / `⚡` | Battery indicator |
+| Notices | `compaction` | `🗜️` | Context compaction and compression retries |
+| | `compaction_preflight` / `compaction_idle` | `📦` / `💤` | Preflight and resumed-after-idle compaction |
+| | `context_grown` / `compress_floor` | `📈` / `📐` | Context window grown; payload compression |
+| | `done` / `failed` | `✓` / `✗` | Completion and failure lines |
+| | `warning` / `error` / `retry` / `wait` | `⚠️` / `❌` / `🔄` / `⏳` | Common notices |
+| | `auth` / `thinking` / `tip` / `saved` | `🔐` / `💭` / `💡` / `💾` | Auth, reasoning, tips, cache saves; `auth` is also the sudo prompt marker |
+| | `memory` / `skill_patched` | `🧠` / `📝` | Memory and skill notices |
+| | `goal_paused` / `goal_blocked` / `goal_continue` | `⏸` / `🚫` / `↻` | Goal decisions |
+| Prompts | `secret` / `working` / `approval` / `clarify` | `🔑` / `⚙` / `⚠` / `✎` | Input prompt state markers |
+| | `menu_cursor` | `❯` | Selection cursor in approval, clarify, picker and palette panels |
+| Resume recap | `recap_user` / `recap_assistant` / `recap_event` | `●` / `◆` / `◈` | Recap labels; the assistant label uses `branding.agent_name` without a trailing " Agent" |
 
 ## Custom skins
 
@@ -179,6 +219,14 @@ tool_emojis:
   terminal: "⚔"
   web_search: "🔮"
   read_file: "📄"
+
+# Replacement symbols (optional; see the Icons table for every slot)
+icons:
+  brand: "▌"
+  context_fill: "▰"
+  context_empty: "▱"
+  warning: "△"
+  compaction: "≋"
 
 # Custom ASCII art banners (optional, Rich markup supported)
 # banner_logo: |
