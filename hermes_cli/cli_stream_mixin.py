@@ -652,9 +652,11 @@ class CLIStreamMixin:
         if tool_name in announced:
             return
         announced.add(tool_name)
-        from agent.display import bridge_generating_phrase, get_tool_emoji
+        from agent.display import bridge_generating_phrase, get_skin_tool_prefix, get_tool_emoji
+        from hermes_cli.skin_engine import get_active_icon
         what = bridge_generating_phrase(tool_name) or tool_name
-        _cprint(f"  ┊ {get_tool_emoji(tool_name, default='⚡')} preparing {what}…")
+        emoji = get_tool_emoji(tool_name, default=get_active_icon("tool_default"))
+        _cprint(f"  {get_skin_tool_prefix()} {emoji} preparing {what}…")
 
     def _on_tool_progress(self, event_type: str, function_name: str = None, preview: str = None, function_args: dict = None, **kwargs):
         """Tool lifecycle events (tool.started / tool.completed / reasoning.* / moa.*).

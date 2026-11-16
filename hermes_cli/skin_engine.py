@@ -1,6 +1,7 @@
 """Hermes skin/theme engine — the theme SDK for every surface."""
 
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -27,9 +28,13 @@ class SkinConfig:
     tool_emojis: Dict[str, str] = field(default_factory=dict)  # per-tool emoji overrides
     banner_logo: str = ""    # Rich-markup ASCII art logo (replaces HERMES_AGENT_LOGO)
     banner_hero: str = ""    # Rich-markup hero art (replaces HERMES_CADUCEUS)
+    icons: Dict[str, str] = field(default_factory=dict)  # slot -> symbol; only slots the skin set
 
     def get_color(self, key: str, fallback: str = "") -> str:
         return self.colors.get(key, fallback)
+
+    def get_icon(self, slot: str) -> str:
+        return self.icons.get(slot) or ICON_DEFAULTS.get(slot, "")
 
     def get_branding(self, key: str, fallback: str = "") -> str:
         return self.branding.get(key, fallback)
@@ -38,6 +43,38 @@ class SkinConfig:
         """Spinner wing pairs, or empty list if none."""
         return [(str(pair[0]), str(pair[1])) for pair in self.spinner.get("wings", [])
                 if isinstance(pair, (list, tuple)) and len(pair) == 2]
+
+
+# Symbols a skin can replace through its ``icons`` section. Each default is exactly what Hermes
+# printed before the section existed, so a skin that sets nothing renders unchanged.
+ICON_DEFAULTS: Dict[str, str] = {
+    # tool rows
+    "tool_default": "⚡",
+    # status bar
+    "brand": "☤", "context_fill": "█", "context_empty": "░", "cache": "◎", "latency": "◷",
+    "throughput": "↑", "elapsed_live": "⏱", "elapsed_idle": "⏲", "idle_since": "✓",
+    "compressions": "🗜️", "bg_tasks": "▶", "bg_processes": "⚙", "bg_subagents": "⛓",
+    "git_branch": "⎇", "yolo": "⚠", "stash": "📌", "list_cursor": "►", "voice": "🎤",
+    "recording": "●", "transcribing": "◉", "battery": "🔋", "charging": "⚡",
+    # notices (replaced at the start of a CLI line only)
+    "warning": "⚠️", "error": "❌", "retry": "🔄", "wait": "⏳", "auth": "🔐", "thinking": "💭",
+    "tip": "💡", "saved": "💾", "memory": "🧠", "skill_patched": "📝", "done": "✓", "failed": "✗",
+    "compaction": "🗜️", "compaction_preflight": "📦", "compaction_idle": "💤",
+    "context_grown": "📈", "compress_floor": "📐",
+    "goal": "⊙", "goal_paused": "⏸", "goal_blocked": "🚫", "goal_continue": "↻",
+    # prompt states and menus
+    "secret": "🔑", "working": "⚙", "approval": "⚠", "clarify": "✎", "menu_cursor": "❯",
+    # resume recap
+    "recap_user": "●", "recap_assistant": "◆", "recap_event": "◈",
+}
+
+# Slots swapped when they lead a notice line (skin_notice). Longer defaults are tried first so
+# "⚠️" wins over "⚠".
+_NOTICE_SLOTS = (
+    "warning", "error", "retry", "wait", "auth", "thinking", "tip", "saved", "memory", "skill_patched",
+    "done", "failed", "compaction", "compaction_preflight", "compaction_idle", "context_grown",
+    "compress_floor", "goal", "goal_paused", "goal_blocked", "goal_continue")
+_LEADING_RE = re.compile(r"^(?:\s|\x1b\[[0-9;]*m)*")
 
 
 def _branding(who: str, symbol: str, goodbye: str, prompt: str = "", help_header: str = "") -> Dict[str, str]:
@@ -394,6 +431,13 @@ def _build_skin_config(data: Dict[str, Any]) -> SkinConfig:
 
     def merged(key: str) -> Dict[str, Any]:
         return {**default.get(key, {}), **section(key)}
+
+    icons = {}
+    for slot, value in section("icons").items():
+        if slot in ICON_DEFAULTS and isinstance(value, str) and value:
+            icons[slot] = value
+        else:
+            logger.debug("Skin '%s': ignoring icons.%s", skin_name, slot)
     # Paired palettes are NOT merged over the default skin's blocks: an empty block means
     # "no hand-tuned variant for that polarity" and consumers (the TUI) fall back to `colors`
     # + automatic adaptation, which beats the default's gold light palette under a crimson skin.
@@ -403,7 +447,7 @@ def _build_skin_config(data: Dict[str, Any]) -> SkinConfig:
         spinner=merged("spinner"), branding=merged("branding"),
         tool_prefix=data.get("tool_prefix", default.get("tool_prefix", "┊")),
         tool_emojis=section("tool_emojis"), banner_logo=data.get("banner_logo", ""),
-        banner_hero=data.get("banner_hero", ""))
+        banner_hero=data.get("banner_hero", ""), icons=icons)
 
 
 def list_skins() -> List[Dict[str, str]]:
@@ -477,6 +521,37 @@ def _active_branding(key: str, fallback: str) -> str:
         return get_active_skin().get_branding(key, fallback)
     except Exception:
         return fallback
+
+
+def get_active_icon(slot: str) -> str:
+    """The active skin's symbol for an ``icons`` slot, or Hermes's stock symbol."""
+    try:
+        return get_active_skin().get_icon(slot)
+    except Exception:
+        return ICON_DEFAULTS.get(slot, "")
+
+
+def skin_notice(text: str) -> str:
+    """Swap the stock symbol that leads a notice line for the skin's, when the skin sets that slot.
+    Applied where the CLI prints, so the strings other surfaces match on stay unchanged."""
+    try:
+        overrides = get_active_skin().icons
+    except Exception:
+        return text
+    if not overrides or not isinstance(text, str):
+        return text
+    start = _LEADING_RE.match(text).end()
+    rest = text[start:]
+    for slot in _NOTICE_SLOTS:
+        new = overrides.get(slot)
+        if not new:
+            continue
+        stock = ICON_DEFAULTS[slot]
+        for glyph in sorted({stock, stock.rstrip("️")}, key=len, reverse=True):
+            tail = rest[len(glyph):]
+            if rest.startswith(glyph) and (not tail or tail[0].isspace()):
+                return f"{text[:start]}{new}{tail}"
+    return text
 
 
 def get_active_prompt_symbol(fallback: str = "❯") -> str:
