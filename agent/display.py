@@ -1187,13 +1187,35 @@ def _bridge_row_suffixes(rows: int, result: Any, call_suffix: str) -> list[str]:
     return suffixes
 
 
+def _glyph_field(glyph: str) -> str:
+    """A skin glyph padded to the two cells plus one space the stock emoji rows occupy."""
+    from wcwidth import wcswidth
+    width = wcswidth(glyph)
+    return glyph + " " * max(1, 3 - (width if width > 0 else len(glyph)))
+
+
+def _skin_glyph_row(body: str, glyph: str) -> str:
+    """Replace the stock emoji in a ``┊ {emoji} {verb}`` row with *glyph*, keeping the verb column."""
+    rest = body[2:]
+    stock = rest.split(" ", 1)[0]
+    return f"┊ {_glyph_field(glyph)}{rest[len(stock):].lstrip(' ')}"
+
+
 def _get_cute_tool_message(tool_name: str, args: dict, duration: float, result: str | None = None) -> str:
     args = redact_tool_args_for_display(tool_name, args) or args
     is_failure, failure_suffix = _detect_tool_failure(tool_name, result)
     render = _CUTE_LINES.get(tool_name)
     rows = _cute_bridge_rows(tool_name, args)
     if rows is None:
-        body = render(args, result) if render else f"┊ ⚡ {tool_name[:9]:9} {_cute_trunc(build_tool_preview(tool_name, args) or '')}"
+        skin = _get_skin()
+        glyph = (skin.tool_emojis or {}).get(tool_name) if skin else None
+        if render:
+            body = render(args, result)
+        else:
+            body = f"┊ ⚡ {tool_name[:9]:9} {_cute_trunc(build_tool_preview(tool_name, args) or '')}"
+            glyph = glyph or (skin.icons.get("tool_default") if skin else None)
+        if glyph and body.startswith("┊ "):
+            body = _skin_glyph_row(body, glyph)
         rows, suffixes = [body], [failure_suffix if is_failure else ""]
     else:
         suffixes = _bridge_row_suffixes(len(rows), result, failure_suffix if is_failure else "")
@@ -1210,7 +1232,8 @@ def get_cute_tool_message(tool_name: str, args: dict, duration: float, result: s
         logger.debug("Tool completion label failed for %s: %s", tool_name, exc)
         safe_name = tool_name[:9] if isinstance(tool_name, str) and tool_name else "tool"
         safe_duration = f"{duration:.1f}s" if isinstance(duration, (int, float)) else "done"
-        return f"┊ ⚡ {safe_name:9} completed  {safe_duration}"
+        from hermes_cli.skin_engine import get_active_icon
+        return f"┊ {get_active_icon('tool_default')} {safe_name:9} completed  {safe_duration}"
 
 
 # ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
