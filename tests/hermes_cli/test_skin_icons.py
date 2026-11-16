@@ -137,3 +137,24 @@ class TestNotices:
         from agent.conversation_compression import COMPACTION_STATUS
         cli_obj._agent_status_print(COMPACTION_STATUS)
         assert printed and printed[0].startswith("≋ Compacting context")
+
+
+class TestPromptStates:
+    @staticmethod
+    def _prompt_icon(**state):
+        from tests.hermes_cli.test_cli_skin_integration import _make_cli_stub
+        cli_obj = _make_cli_stub()
+        for key, value in state.items():
+            setattr(cli_obj, key, value)
+        return cli_obj._get_tui_prompt_fragments()[0][1].split()[0]
+
+    def test_states_keep_stock_symbols_by_default(self):
+        assert self._prompt_icon(_sudo_state={"x": 1}) == "🔐"
+        assert self._prompt_icon(_agent_running=True) == "☤"
+        assert self._prompt_icon(_approval_state={"x": 1}) == "⚠"
+
+    def test_states_take_skin_slots(self):
+        _use_skin(icons={"auth": "◈", "brand": "▐", "approval": "▲"})
+        assert self._prompt_icon(_sudo_state={"x": 1}) == "◈"
+        assert self._prompt_icon(_agent_running=True) == "▐"
+        assert self._prompt_icon(_approval_state={"x": 1}) == "▲"
