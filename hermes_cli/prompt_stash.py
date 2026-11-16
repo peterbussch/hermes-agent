@@ -11,6 +11,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, List, Optional, Sequence, Tuple
 
+from hermes_cli.skin_engine import get_active_icon
+
 # Single-line preview length for the browse panel.
 PREVIEW_WIDTH = 60
 
@@ -68,7 +70,8 @@ class PromptStash:
     def indicator(self) -> str:
         """Status-bar indicator: ``📌 2`` idle, ``📌 2 ▲`` while browsing, ``""`` when empty."""
         n = len(self._items)
-        return "" if not n else f"📌 {n} ▲" if self.panel_open else f"📌 {n}"
+        pin = get_active_icon("stash")
+        return "" if not n else f"{pin} {n} ▲" if self.panel_open else f"{pin} {n}"
 
     def placeholder_hint(self) -> str:
         """Composer placeholder text advertising the stashed draft."""

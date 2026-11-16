@@ -59,3 +59,38 @@ class TestToolRows:
         assert get_cute_tool_message("mystery", {}, 1.0).startswith("┊ ⚡ mystery")
         _use_skin(icons={"tool_default": "·"})
         assert get_cute_tool_message("mystery", {}, 1.0).startswith("┊ ·  mystery")
+
+
+class TestStatusBar:
+    @staticmethod
+    def _bar_text(yolo=True):
+        from datetime import datetime
+        from cli import HermesCLI
+        cli_obj = HermesCLI.__new__(HermesCLI)
+        cli_obj.model = "anthropic/claude-sonnet-4-20250514"
+        cli_obj.session_start = datetime.now()
+        cli_obj.conversation_history = []
+        cli_obj.agent = None
+        snapshot = cli_obj._get_status_bar_snapshot()
+        snapshot.update(compressions=2, active_background_tasks=1, active_background_processes=1,
+                        active_background_subagents=1, cache_hit_pct=50.0, context_percent=50)
+        segs = cli_obj._status_bar_segments(snapshot, 120, None, yolo, styled=True)
+        return "".join(t for seg in segs for _, t in seg), cli_obj
+
+    def test_default_fragments_keep_the_stock_symbols(self):
+        text, cli_obj = self._bar_text()
+        for fragment in (" ☤ ", "◎ 50.0%", "🗜️ 2", "▶ 1", "⚙ 1", "⛓ 1", "⚠ YOLO"):
+            assert fragment in text
+        assert cli_obj._build_context_bar(50) == "[█████░░░░░]"
+        assert cli_obj._format_prompt_elapsed(None, 0.0) == "⏲ 0s"
+
+    def test_skin_slots_replace_the_status_bar_symbols(self):
+        _use_skin(icons={"brand": "▌", "cache": "◇", "compressions": "≋", "bg_tasks": "▸",
+                         "bg_processes": "≡", "bg_subagents": "»", "yolo": "△",
+                         "context_fill": "▰", "context_empty": "▱", "elapsed_idle": "◷"})
+        text, cli_obj = self._bar_text()
+        for fragment in (" ▌ ", "◇ 50.0%", "≋ 2", "▸ 1", "≡ 1", "» 1", "△ YOLO"):
+            assert fragment in text
+        assert not set("☤◎🗜▶⚙⛓⚠") & set(text)
+        assert cli_obj._build_context_bar(50) == "[▰▰▰▰▰▱▱▱▱▱]"
+        assert cli_obj._format_prompt_elapsed(None, 0.0) == "◷ 0s"
