@@ -707,6 +707,14 @@ compression:
   # cut back; the guarantee wins over the budget by design.
   min_tail_user_messages: 1
 
+  # Share of the SUMMARY model's context window that the summarizer input may
+  # fill when it carries tool output (default: 0.25, estimated at 4 chars per
+  # token, never more than 600K characters). Compaction replaces old tool
+  # results with one-line stubs; the summarizer is shown their text first so
+  # facts the agent only read in tool output can reach the summary. Long
+  # results share the room evenly. 0 = show the summarizer stubs only.
+  summary_tool_output_ratio: 0.25
+
   # Compression retry rounds before a turn gives up with "max compression
   # attempts reached" (default: 3, same as the previous hardcoded value).
   # Raise (e.g. 6) for tool-schema-heavy sessions where 3 rounds cannot bring

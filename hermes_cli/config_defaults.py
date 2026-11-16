@@ -583,6 +583,12 @@ DEFAULT_CONFIG = {
         # min_tail_user_messages: REAL (actionable) user messages guaranteed to survive in the tail.
         # 1 = single last-user anchor; raise (e.g. 3) when bulky tool outputs fill the tail budget.
         "min_tail_user_messages": 1,
+        # summary_tool_output_ratio: compaction replaces old tool results with one-line stubs, so a
+        # fact the agent read in tool output and never restated used to reach neither the summary nor
+        # the kept messages. The summarizer is now shown that output first, as long as its whole input
+        # stays within this share of the SUMMARY model's context window (estimated at 4 chars/token,
+        # never more than 600K chars; long results share the room evenly). 0 = stubs only.
+        "summary_tool_output_ratio": 0.25,
         # max_attempts: retry rounds before a turn gives up with "max compression attempts reached".
         # Raise (e.g. 6) for tool-schema-heavy sessions. Validated >= 1, cap 10.
         "max_attempts": 3,
