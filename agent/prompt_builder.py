@@ -398,7 +398,10 @@ TASK_COMPLETION_GUIDANCE = (
 # into a single assistant response collapses N turns into one, cutting both latency and the resent-context
 # cost that compounds over a long conversation. The hermes-agent runtime already executes a batch of tool
 # calls concurrently when they are independent (read-only tools always; path-scoped file ops when their
-# targets don't overlap — see run_agent._execute_tool_calls / tool_dispatch_helpers). The missing piece was
+# targets don't overlap — see run_agent._execute_tool_calls / tool_dispatch_helpers). `terminal` is not in
+# that set (tool_dispatch_helpers._PARALLEL_SAFE_TOOLS), so batched terminal calls run in order, and a
+# foreground `cmd &` is refused (terminal_tool_guards), which leaves background mode for real overlap; the
+# text must not promise concurrency for commands. The missing piece was
 # telling the *model* to emit those calls together in the first place. Until now the only batching steer in
 # the prompt lived in GOOGLE_MODEL_OPERATIONAL_GUIDANCE — Gemini/Gemma got it, every other model got
 # nothing. Short on purpose — shipped in the cached system prompt to every user, every session. Token cost
@@ -408,9 +411,11 @@ TASK_COMPLETION_GUIDANCE = (
 PARALLEL_TOOL_CALL_GUIDANCE = (
     "# Parallel tool calls\n"
     "When you need several pieces of information that don't depend on each other, request them together in a "
-    "single response instead of one tool call per turn. Independent reads, searches, web fetches, and "
-    "read-only commands should be batched into the same assistant turn — the runtime executes independent "
-    "calls concurrently, and batching avoids resending the whole conversation on every extra round-trip.\n"
+    "single response instead of one tool call per turn. Independent reads, searches and web fetches should "
+    "be batched into the same assistant turn: the runtime runs them concurrently, and batching avoids "
+    "resending the whole conversation on every extra round-trip. Terminal commands in one turn run one "
+    "after another, so batch them to save round-trips; when the commands themselves must overlap, start "
+    "each one in the terminal tool's background mode, because a foreground `&` is refused.\n"
     "Only serialize calls when a later call genuinely depends on an earlier call's result (e.g. you must "
     "read a file before you can patch it). When in doubt and the calls are independent, batch them."
 )
