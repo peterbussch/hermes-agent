@@ -119,7 +119,8 @@ Skins are **pure data** (`SkinConfig`); no code change to add one. `init_skin_fr
 `load_skin(name)` (user `~/.hermes/skins/*.yaml` → built-ins → default; missing values inherit
 from `default`). Built-ins in `_BUILTIN_SKINS`: `default`, `ares`, `mono`, `slate`. Keys: `colors.*`
 (banner border/title/accent/dim/text, response_border), `spinner.*` (waiting/thinking faces,
-thinking_verbs, wings), `tool_prefix`, `tool_emojis`, `branding.*` (agent_name, welcome,
+thinking_verbs, wings), `tool_prefix`, `tool_emojis`, `icons.*` (symbol slots; defaults in `ICON_DEFAULTS`, read via
+`get_active_icon`; notices via `skin_notice` at CLI print time only), `branding.*` (agent_name, welcome,
 response_label, prompt_symbol). Consumers: `banner.py`, `display.py`, `cli.py`. Key-by-key table
 and YAML template: `website/docs/user-guide/features/skins.md`.
 
