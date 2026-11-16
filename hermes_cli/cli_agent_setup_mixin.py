@@ -836,18 +836,23 @@ class CLIAgentSetupMixin:
         _history_text_c, _session_label_c, _session_border_c, _assistant_label_c = (
             _resume_panel_colors())
 
+        from hermes_cli.skin_engine import get_active_icon, get_active_skin
+        agent_name = get_active_skin().get_branding("agent_name", "Hermes Agent").removesuffix(" Agent")
+        user_label = f"  {get_active_icon('recap_user')} You: "
+        assistant_label = f"  {get_active_icon('recap_assistant')} {agent_name}: "
+        user_indent, assistant_indent = " " * len(user_label), " " * len(assistant_label)
         # role -> (label, label style, body style, continuation indent)
         role_styles = {
-            "user": ("  ● You: ", f"dim bold {_session_label_c}", "dim", " " * 9),
-            "assistant": ("  ◆ Hermes: ", f"dim bold {_assistant_label_c}", "dim", " " * 12),
-            "assistant_last": ("  ◆ Hermes: ", f"bold {_assistant_label_c}", "", " " * 12),  # full, non-dim
+            "user": (user_label, f"dim bold {_session_label_c}", "dim", user_indent),
+            "assistant": (assistant_label, f"dim bold {_assistant_label_c}", "dim", assistant_indent),
+            "assistant_last": (assistant_label, f"bold {_assistant_label_c}", "", assistant_indent),  # full, non-dim
         }
         lines = Text()
         if skipped:
             lines.append(f"  ... {skipped} earlier messages ...\n\n", style="dim italic")
         for i, (role, text) in enumerate(entries):
             if role == "event":
-                lines.append(f"  ◈ {text}\n", style="dim italic")
+                lines.append(f"  {get_active_icon('recap_event')} {text}\n", style="dim italic")
             else:
                 label, label_style, body_style, indent = role_styles[role]
                 lines.append(label, style=label_style)

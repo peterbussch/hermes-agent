@@ -16,6 +16,7 @@ import time
 
 from agent.interrupt_compat import request_hard_interrupt
 from hermes_cli.commands_completion import SlashCommandAutoSuggest, SlashCommandCompleter
+from hermes_cli.skin_engine import get_active_icon as _icon
 from pathlib import Path
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.history import FileHistory
@@ -134,7 +135,7 @@ class CLITuiMixin:
         selected = state.get("selected", 0)
         footer = "Type 1/2/3 or use ↑/↓ then Enter. ESC/Ctrl+C cancels."
         choice_labels = [
-            f"{'❯' if idx == selected else ' '} [{idx + 1}] {label} — {desc}"
+            f"{_icon('menu_cursor') if idx == selected else ' '} [{idx + 1}] {label} — {desc}"
             for idx, (_value, label, desc) in enumerate(choices)]
 
         preview_lines = [w for line in detail.splitlines() for w in wrap(line, 72)]
@@ -181,12 +182,12 @@ class CLITuiMixin:
         choices = state["choices"]
         selected = state.get("selected", 0)
         show_full = state.get("show_full", False)
-        title = "⚠️  Dangerous Command"
+        title = f"{_icon('warning')}  Dangerous Command"
 
         preview_lines = wrap(description, 60)
         preview_lines.extend(wrap(command, 60))
         for i, choice in enumerate(choices):
-            prefix = '❯ ' if i == selected else '  '
+            prefix = f"{_icon('menu_cursor')} " if i == selected else '  '
             label = _APPROVAL_CHOICE_LABELS.get(choice, choice)
             preview_lines.extend(wrap(f"{prefix}{label}", 60, subsequent_indent="  "))
         box_width = _panel_box_width(title, preview_lines)
@@ -197,7 +198,7 @@ class CLITuiMixin:
         if not show_full and "view" in choices and len(cmd_wrapped) > 4:
             cmd_wrapped = cmd_wrapped[:3] + wrap("… (choose Show full command)", inner_text_width)
         choice_labels = [
-            f"{'❯' if i == selected else ' '} {_num_prefix(i)}. {_APPROVAL_CHOICE_LABELS.get(choice, choice)}"
+            f"{_icon('menu_cursor') if i == selected else ' '} {_num_prefix(i)}. {_APPROVAL_CHOICE_LABELS.get(choice, choice)}"
             for i, choice in enumerate(choices)]
         choice_wrapped = _wrap_rows(wrap, choice_labels, inner_text_width, "    ")
 
@@ -300,27 +301,27 @@ class CLITuiMixin:
             return [(style, f"{icon} {state_suffix}")]
 
         if self._voice_recording:
-            return _state_fragment("class:voice-recording", "●", self._audio_level_bar())
+            return _state_fragment("class:voice-recording", _icon("recording"), self._audio_level_bar())
         if self._voice_processing:
-            return _state_fragment("class:voice-processing", "◉")
+            return _state_fragment("class:voice-processing", _icon("transcribing"))
         if self._sudo_state:
-            return _state_fragment("class:sudo-prompt", "🔐")
+            return _state_fragment("class:sudo-prompt", _icon("auth"))
         if self._secret_state:
-            return _state_fragment("class:sudo-prompt", "🔑")
+            return _state_fragment("class:sudo-prompt", _icon("secret"))
         if self._connection_state:
-            return _state_fragment("class:prompt-working", "⚙")
+            return _state_fragment("class:prompt-working", _icon("working"))
         if self._approval_state or getattr(self, "_slash_confirm_state", None):
-            return _state_fragment("class:prompt-working", "⚠")
+            return _state_fragment("class:prompt-working", _icon("approval"))
         if self._clarify_freetext:
-            return _state_fragment("class:clarify-selected", "✎")
+            return _state_fragment("class:clarify-selected", _icon("clarify"))
         if self._clarify_state:
             return _state_fragment("class:prompt-working", "?")
         if self._command_running:
             return _state_fragment("class:prompt-working", self._command_spinner_frame())
         if self._agent_running:
-            return _state_fragment("class:prompt-working", "☤")
+            return _state_fragment("class:prompt-working", _icon("brand"))
         if self._voice_mode:
-            return _state_fragment("class:voice-prompt", "🎤")
+            return _state_fragment("class:voice-prompt", _icon("voice"))
         return [("class:prompt", symbol)]
 
     def _get_tui_prompt_text(self) -> str:
@@ -468,7 +469,7 @@ class CLITuiMixin:
                 if idx != active:
                     continue
                 for i, choice in enumerate(choices):
-                    cursor = "❯" if i == selected and not freetext else " "
+                    cursor = _icon("menu_cursor") if i == selected and not freetext else " "
                     cb = ("[x] " if i in selected_indices else "[ ] ") if multi_select else ""
                     style = 'class:clarify-selected' if i == selected and not freetext else 'class:clarify-choice'
                     label = f"  {cursor} {cb}{_num_prefix(i)}. {choice}"
@@ -484,10 +485,10 @@ class CLITuiMixin:
                     other_text = (answer_meta.get(entry["qid"]) or {}).get("other_text") or ""
                     other_suffix = f"Other: {other_text}" if other_text else None
                     if freetext:
-                        other_label = f"  ❯ {mid}. " + (other_suffix or "Other (type below)")
+                        other_label = f"  {_icon('menu_cursor')} {mid}. " + (other_suffix or "Other (type below)")
                         other_style = 'class:clarify-active-other'
                     elif selected == other_idx:
-                        other_label = f"  ❯ {mid}. " + (other_suffix or "Other (type your answer)")
+                        other_label = f"  {_icon('menu_cursor')} {mid}. " + (other_suffix or "Other (type your answer)")
                         other_style = 'class:clarify-selected'
                     else:
                         other_label = f"    {mid}. " + (other_suffix or "Other (type your answer)")
@@ -533,7 +534,7 @@ class CLITuiMixin:
         other_idx = len(choices)
 
         def _label(i, text):
-            cursor = "❯" if (i == selected and not freetext) or (freetext and i == other_idx) else " "
+            cursor = _icon("menu_cursor") if (i == selected and not freetext) or (freetext and i == other_idx) else " "
             cb = ("[x] " if i in selected_indices else "[ ] ") if multi_select else ""
             return f"{cursor} {cb}{_num_prefix(i)}. {text}"
 
@@ -639,7 +640,7 @@ class CLITuiMixin:
             # The cursor cell is always two columns wide, so unselected rows get two spaces
             # regardless of ``indent`` (the palette's continuation indent is four) — otherwise
             # the selected label starts two columns left of its neighbours.
-            lead = '❯ ' if idx == selected else '  '
+            lead = f"{_icon('menu_cursor')} " if idx == selected else '  '
             for wrapped in _prefix_wrapped_rows(
                 _wrap_panel_text, labels[idx], label_width, lead, indent
             ):
