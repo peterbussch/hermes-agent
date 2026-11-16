@@ -27,6 +27,9 @@ from agent.auxiliary_client import (
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_summary import SummaryDispatchMixin
+from agent.context_compressor_tool_output import (
+    DEFAULT_SUMMARY_TOOL_OUTPUT_RATIO, DroppedToolOutput, SummaryToolOutputMixin, dropped_tool_output_scope,
+)
 from agent.error_classifier import FailoverReason, classify_api_error
 from agent.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
@@ -1998,7 +2001,7 @@ Describe agent/tool work only as completed actions, state, or historical work.]"
 }
 
 
-class ContextCompressor(SummaryDispatchMixin, MicroCompactionMixin, ContextEngine):
+class ContextCompressor(SummaryDispatchMixin, SummaryToolOutputMixin, MicroCompactionMixin, ContextEngine):
     """Default context engine: prune tool results, protect head/tail, summarize the middle
     with an LLM, and iteratively update the previous summary on later compactions."""
 
@@ -2047,6 +2050,8 @@ class ContextCompressor(SummaryDispatchMixin, MicroCompactionMixin, ContextEngin
             "summary_input_chars": None, "summary_input_sampled_chars": None, "summary_input_omitted_chars": None,
             "summary_input_record_count": None, "summary_input_sampled_record_count": None,
             "summary_input_elided_record_count": None,
+            # Tool output put back into the summarizer input (None = none shown).
+            "summary_input_tool_results": None, "summary_input_tool_chars": None,
         }
         self._active_compression_telemetry = self._last_compression_telemetry = telemetry
         return telemetry
@@ -2674,6 +2679,7 @@ class ContextCompressor(SummaryDispatchMixin, MicroCompactionMixin, ContextEngin
         proactive_prune_tokens: int = 0, proactive_prune_min_result_chars: int = 8000,
         proactive_prune_min_reclaim_tokens: int = 4096, min_tail_user_messages: int = 1, tail_mode: str = "lean",
         custom_providers: list | None = None,
+        summary_tool_output_ratio: float = DEFAULT_SUMMARY_TOOL_OUTPUT_RATIO,
     ):
         self.model, self.base_url, self.api_key, self.provider, self.api_mode = model, base_url, api_key, provider, api_mode
         # "lean" = small clamped tail + verbatim-user summary section; "legacy" = 0.20*window tail.
@@ -2691,6 +2697,10 @@ class ContextCompressor(SummaryDispatchMixin, MicroCompactionMixin, ContextEngin
         self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(threshold_tokens_cap)
         # Aux summariser window installed by the feasibility probe; None until it runs.
         self._aux_context_ceiling: int | None = None
+        # The summariser's own window (same probe), and the share of it a summary input carrying
+        # tool output may fill; 0 = show the summariser stubs only.
+        self._summary_context_length: int | None = None
+        self.summary_tool_output_ratio = self._coerce_summary_tool_output_ratio(summary_tool_output_ratio)
         self.protect_first_n, self.protect_last_n = protect_first_n, protect_last_n
         # Proactive prune runs independently of the full-compression trigger. 0 = disabled.
         self.proactive_prune_tokens = int(proactive_prune_tokens or 0)
@@ -3549,9 +3559,10 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         return summary
 
     @classmethod
-    def _bound_summary_input(cls, content: str) -> str:
+    def _bound_summary_input(cls, content: str, max_chars: Optional[int] = None) -> str:
         """Cap total summarizer input, keeping head and tail and marking the omitted middle."""
-        if len(content) <= cls._SUMMARY_INPUT_MAX_CHARS:
+        max_chars = max_chars or cls._SUMMARY_INPUT_MAX_CHARS
+        if len(content) <= max_chars:
             return content
 
         marker_template = (
@@ -3562,7 +3573,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         omitted = len(content)
         for _ in range(2):
             marker = marker_template.format(omitted=omitted)
-            remaining = max(cls._SUMMARY_INPUT_MAX_CHARS - len(marker), 0)
+            remaining = max(max_chars - len(marker), 0)
             head_chars = int(remaining * 0.45)
             tail_chars = remaining - head_chars
             omitted = max(len(content) - head_chars - tail_chars, 0)
@@ -3604,8 +3615,11 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         })
 
     @classmethod
-    def _sample_summary_records(cls, records: Sequence[str]) -> Tuple[str, Dict[str, int]]:
-        """Sample complete serialized records while retaining the character bound.
+    def _sample_summary_records(
+        cls, records: Sequence[str], max_chars: Optional[int] = None,
+    ) -> Tuple[str, Dict[str, int]]:
+        """Sample complete serialized records while retaining the character bound
+        (``max_chars``, default ``_SUMMARY_INPUT_MAX_CHARS``).
 
         Returns the bounded transcript and record-level coverage counters for compression
         telemetry. `input_chars` counts raw serialized record content; `sampled_chars` counts the
@@ -3613,6 +3627,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         `_bound_oversized_record`); neither includes separators or elision markers, so
         `omitted_chars = input_chars - sampled_chars` also covers truncated-away bytes.
         """
+        cap = max_chars or cls._SUMMARY_INPUT_MAX_CHARS
         input_chars = sum(len(r) for r in records)
 
         def _coverage(sampled_chars: int, sampled_record_count: int) -> Dict[str, int]:
@@ -3628,7 +3643,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
         separator = "\n\n"
         total_len = input_chars + len(separator) * (len(records) - 1)
-        if total_len <= cls._SUMMARY_INPUT_MAX_CHARS:
+        if total_len <= cap:
             return separator.join(records), _coverage(input_chars, len(records))
 
         n = max(1, min(cls._SAMPLED_INPUT_SLICES, len(records)))
@@ -3636,7 +3651,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             "\n\n...[records {first:,}-{last:,}: {elided:,} chars elided — recover via session_search]...\n\n"
         )
         marker_len = len(marker_template.format(first=len(records), last=len(records), elided=total_len))
-        budget = max(cls._SUMMARY_INPUT_MAX_CHARS - marker_len * (n - 1), 1)
+        budget = max(cap - marker_len * (n - 1), 1)
         target = max(1, budget // n)
 
         # Oversized records are bounded to slice target with explicit intra-record truncation markers
@@ -3689,7 +3704,6 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # (5-43% of the cap unused for 8-20K records). Spend the headroom on whole neighbouring
         # records, round-robin one record per slice per round so every region keeps an even share
         # (the newest slice grows backward, older slices grow forward) — never past cap.
-        cap = cls._SUMMARY_INPUT_MAX_CHARS
         rendered_len = len(_render(selected))
         grew = True
         while grew:
@@ -3867,12 +3881,17 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")
         ))[:_MAX_PRUNED_SKILL_MARKERS]
         # Lean mode even-samples oversized input (one bounded request, never a second).
+        # Tool output the compaction drops is put back first, under a bound from the summarizer's window.
+        records, input_cap, tool_output_note = self._records_with_tool_output(
+            turns_to_summarize, self._serialize_records_for_summary(turns_to_summarize),
+        )
         if getattr(self, "tail_mode", "lean") == "lean":
-            records = self._serialize_records_for_summary(turns_to_summarize)
-            content_to_summarize, coverage = self._sample_summary_records(records)
+            content_to_summarize, coverage = self._sample_summary_records(records, input_cap)
             self._record_summary_input_coverage(coverage)
         else:
-            content_to_summarize = self._bound_summary_input(self._serialize_for_summary(turns_to_summarize))
+            content_to_summarize = self._bound_summary_input("\n\n".join(records), input_cap)
+        if tool_output_note:
+            content_to_summarize += "\n\n" + tool_output_note
         has_user_turn = getattr(self, "_summary_has_user_turn", None)
         if has_user_turn is None:
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
@@ -5312,10 +5331,13 @@ Write only the summary body. Do not include any preamble or prefix."""
             )
             return messages
         display_tokens = current_tokens if current_tokens else self.last_prompt_tokens or estimate_messages_tokens_rough(messages)
-        # Phase 1: Prune old tool results (cheap, no LLM call)
-        messages, pruned_count = self._prune_old_tool_results(
+        # Phase 1: Prune old tool results (cheap, no LLM call). The replaced text is kept for the summarizer.
+        dropped = DroppedToolOutput()
+        pruned, pruned_count = self._prune_old_tool_results(
             messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
         )
+        dropped.note_rewrite(messages, pruned)
+        messages = pruned
         if pruned_count and not self.quiet_mode:
             logger.info("Pre-compression: pruned %d old tool result(s)", pruned_count)
         messages = self._drop_blank_echoes(messages)
@@ -5334,7 +5356,9 @@ Write only the summary body. Do not include any preamble or prefix."""
         turns_to_summarize = messages[compress_start:compress_end]
         # Lean mode demotes stale tail tool results before summary generation so stubs exist even if it aborts.
         if getattr(self, "tail_mode", "lean") == "lean":
-            messages = self._demote_stale_tail_tools(messages, compress_end)
+            demoted = self._demote_stale_tail_tools(messages, compress_end)
+            dropped.note_rewrite(messages, demoted)
+            messages = demoted
         scan = self._scan_window_handoffs(messages, compress_start, compress_end, turns_to_summarize)
         turns_to_summarize = scan.turns_to_summarize
         self._record_compression_regions(
@@ -5364,9 +5388,11 @@ Write only the summary body. Do not include any preamble or prefix."""
         feasibility_skip = not force and self._feasibility_skip(telemetry, turns_to_summarize, compress_start, compress_end)
         summary = None  # feasibility skip: no LLM call; Phase 4 inserts the deterministic fallback
         if not feasibility_skip:
-            summary = self._summarize_window(
-                messages, turns_to_summarize, scan, focus_topic, memory_context, bypass_cooldown,
-            )
+            dropped.bind_window(messages, compress_start, compress_end, _tool_calls_by_id(messages))
+            with dropped_tool_output_scope(dropped):
+                summary = self._summarize_window(
+                    messages, turns_to_summarize, scan, focus_topic, memory_context, bypass_cooldown,
+                )
             if not summary and self._abort_on_summary_failure(
                 telemetry, compress_end - compress_start, scan.previous_summary_before,
             ):

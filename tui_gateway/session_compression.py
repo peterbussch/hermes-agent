@@ -128,6 +128,9 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     with contextlib.suppress(TypeError, ValueError):
         ratio_raw = compression.get("target_ratio", _compressor_ctor_default("summary_target_ratio", 0.20))
         cc.summary_target_ratio = max(0.10, min(float(ratio_raw), 0.80))
+    if hasattr(cc, "_coerce_summary_tool_output_ratio"):
+        cc.summary_tool_output_ratio = cc._coerce_summary_tool_output_ratio(compression.get(
+            "summary_tool_output_ratio", _compressor_ctor_default("summary_tool_output_ratio", 0.25)))
     # Absent or invalid shape (agent_init treats both as empty): stale overrides must stop steering.
     raw_thresholds = compression.get("model_thresholds")
     cc.model_thresholds = {
