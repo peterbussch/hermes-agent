@@ -1061,13 +1061,24 @@ def _embedder_environment_hint() -> str:
         (_config_readonly("agent.environment_hint").get("agent", {}) or {}).get("environment_hint", "")).strip()
 
 
+def _remote_terminal_backend() -> str:
+    """The terminal backend's name when tools run off this host (container, sandbox, SSH); "" when local."""
+    backend = (_tenv_read("TERMINAL_ENV") or "local").strip().lower()
+    return backend if backend in _REMOTE_TERMINAL_BACKENDS or _plugin_backend_is_remote(backend) else ""
+
+
+def session_working_directory() -> str:
+    """The working directory the system prompt states for this session: the agent cwd on a local
+    backend, "" on a remote one (its cwd is not known from this host)."""
+    return "" if _remote_terminal_backend() else str(resolve_agent_cwd())
+
+
 def build_environment_hints() -> str:
     """Execution-environment block: local backends get host OS/home/cwd; remote/sandbox
     backends get ONLY the backend's own state (the agent's tools cannot touch the host).
     WSL and embedder hints are appended."""
-    backend = (_tenv_read("TERMINAL_ENV") or "local").strip().lower()
-    is_remote_backend = backend in _REMOTE_TERMINAL_BACKENDS or _plugin_backend_is_remote(backend)
-    hints = [_remote_backend_hint(backend)] if is_remote_backend else _local_host_hints()
+    backend = _remote_terminal_backend()
+    hints = [_remote_backend_hint(backend)] if backend else _local_host_hints()
     hints += [WSL_ENVIRONMENT_HINT] if is_wsl() else []
     return "\n\n".join(h for h in (*hints, _embedder_environment_hint()) if h)
 

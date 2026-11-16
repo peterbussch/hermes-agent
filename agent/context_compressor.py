@@ -4000,10 +4000,29 @@ This compaction should PRIORITISE preserving all information related to the focu
             )
         return ""
 
+    @staticmethod
+    def _session_environment_rule() -> str:
+        """Name the session's working directory and rule out the summarizer's own. A summarizer that is
+        itself an agent runtime (a CLI-backed provider) is shown an environment block for its own process;
+        the template asks for a working directory and the prompt named no other, so that private directory
+        was written into "Active State". Best-effort: a failed lookup must never block compaction."""
+        try:
+            from agent.prompt_builder import session_working_directory
+            cwd = _redact_compaction_text(session_working_directory())
+        except Exception:
+            cwd = ""
+        where = f"The session's working directory is {cwd}. " if cwd else ""
+        return (
+            f"\nSESSION ENVIRONMENT: {where}Any working directory, git status or platform details you were "
+            "given about your own process describe the summarizer, not this session: never write them into "
+            "the summary. Record a branch, or a different directory, only when the turns show it.\n"
+        )
+
     @classmethod
     def _summary_template_sections(cls, _section: Dict[str, str], summary_budget: int, _session_log_section: str) -> str:
         """The ``## ...`` section template shared by the fresh and iterative-update prompts."""
         _temporal_anchoring_rule = cls._temporal_anchoring_rule()
+        _session_environment_rule = cls._session_environment_rule()
         return f"""{HISTORICAL_TASK_HEADING}
 {_section["historical_task"]}
 
@@ -4057,7 +4076,7 @@ or describe them. These markers tell the agent which skills must be reloaded bef
 use. If none appear, omit this section entirely.]
 
 Target ~{summary_budget + (_LEAN_SESSION_LOG_BUDGET_TOKENS if _session_log_section else 0)} tokens. Be CONCRETE — include file paths, command outputs, error messages, line numbers, and specific values. Avoid vague descriptions like "made some changes" — say exactly what changed.
-{_temporal_anchoring_rule}
+{_temporal_anchoring_rule}{_session_environment_rule}
 Write only the summary body. Do not include any preamble or prefix."""
 
     def _on_summary_failure(
