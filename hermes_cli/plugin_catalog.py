@@ -38,7 +38,9 @@ LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
 LIVE_CATALOG_FAILURE_TTL_SECONDS = 60.0
 _REQUEST_TIMEOUT = 5.0
-_MAX_LIVE_BYTES = 2 * 1024 * 1024
+# The published catalog passed 4 MB in Nov 2026 (2,379 entries); 2 MiB rejected every live fetch, so
+# `hermes plugins update` compared against a stale cache and never saw a moved pin. Matches upstream.
+_MAX_LIVE_BYTES = 16 * 1024 * 1024
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")
