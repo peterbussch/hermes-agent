@@ -271,7 +271,8 @@ class CLIStreamMixin:
         a response or reasoning box is being streamed they are HELD and released at the box footer, so a line
         never lands between two paragraphs of the reply. Outside a box they print immediately."""
         from cli import _cprint
-        text = kwargs.get("sep", " ").join(str(a) for a in args)
+        from hermes_cli.skin_engine import skin_notice
+        text = skin_notice(kwargs.get("sep", " ").join(str(a) for a in args))
         if getattr(self, "_stream_box_live", False) or getattr(self, "_reasoning_box_opened", False):
             self._held_status_lines = getattr(self, "_held_status_lines", []) + [text]
             return

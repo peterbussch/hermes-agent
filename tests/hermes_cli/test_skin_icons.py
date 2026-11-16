@@ -94,3 +94,46 @@ class TestStatusBar:
         assert not set("☤◎🗜▶⚙⛓⚠") & set(text)
         assert cli_obj._build_context_bar(50) == "[▰▰▰▰▰▱▱▱▱▱]"
         assert cli_obj._format_prompt_elapsed(None, 0.0) == "◷ 0s"
+
+
+class TestNotices:
+    def test_compaction_notices_print_unchanged_by_default(self):
+        from agent.conversation_compression import (
+            COMPACTION_DONE_STATUS, COMPACTION_STATUS, IDLE_COMPACTION_STATUS_TEMPLATE,
+            PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
+        lines = [COMPACTION_STATUS, COMPACTION_DONE_STATUS,
+                 IDLE_COMPACTION_STATUS_TEMPLATE.format(idle_seconds=5, tokens=10),
+                 PREFLIGHT_COMPRESSION_STATUS_TEMPLATE.format(tokens=10, threshold=5)]
+        for skin in skin_engine._BUILTIN_SKINS:
+            skin_engine.set_active_skin(skin)
+            assert [skin_engine.skin_notice(line) for line in lines] == lines
+
+    def test_skin_slots_replace_the_leading_notice_symbol_only(self):
+        from agent.conversation_compression import (
+            COMPACTION_DONE_STATUS, COMPACTION_STATUS, IDLE_COMPACTION_STATUS_TEMPLATE,
+            PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
+        _use_skin(icons={"compaction": "≋", "done": "✓", "compaction_idle": "◌",
+                         "compaction_preflight": "⇊", "warning": "△", "goal_paused": "■"})
+        notice = skin_engine.skin_notice
+        assert notice(COMPACTION_STATUS) == "≋" + COMPACTION_STATUS[len("🗜️"):]
+        assert notice(COMPACTION_DONE_STATUS) == COMPACTION_DONE_STATUS
+        assert notice(IDLE_COMPACTION_STATUS_TEMPLATE.format(idle_seconds=5, tokens=10)).startswith("◌ Resumed")
+        assert notice(PREFLIGHT_COMPRESSION_STATUS_TEMPLATE.format(tokens=10, threshold=5)).startswith("⇊ ")
+        # Bare and variation-selector forms, after indentation and colour codes.
+        assert notice("  ⚠️  Retrying") == "  △  Retrying"
+        assert notice("\x1b[2m⚠ low disk") == "\x1b[2m△ low disk"
+        assert notice("  ⏸ Goal paused") == "  ■ Goal paused"
+        # Mid-line symbols and unset slots are left alone.
+        assert notice("disk ⚠ low") == "disk ⚠ low"
+        assert notice("❌ failed") == "❌ failed"
+
+    def test_cli_status_printer_applies_the_skin(self, monkeypatch):
+        import cli
+        from cli import HermesCLI
+        printed = []
+        monkeypatch.setattr(cli, "_cprint", printed.append)
+        _use_skin(icons={"compaction": "≋"})
+        cli_obj = HermesCLI.__new__(HermesCLI)
+        from agent.conversation_compression import COMPACTION_STATUS
+        cli_obj._agent_status_print(COMPACTION_STATUS)
+        assert printed and printed[0].startswith("≋ Compacting context")
