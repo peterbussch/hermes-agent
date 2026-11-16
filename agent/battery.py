@@ -92,7 +92,8 @@ def battery_category(status: BatteryStatus) -> str:
 
 def battery_glyph(status: BatteryStatus) -> str:
     """Leading glyph: a bolt while charging, else a battery."""
-    return "\u26a1" if status.charging else "\U0001f50b"  # ⚡ / 🔋
+    from hermes_cli.skin_engine import get_active_icon
+    return get_active_icon("charging" if status.charging else "battery")
 
 
 def format_battery(status: BatteryStatus) -> str:

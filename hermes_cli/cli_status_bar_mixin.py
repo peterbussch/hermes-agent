@@ -14,6 +14,7 @@ import time
 
 from agent.pet import render as pet_render
 from hermes_cli.banner import _format_context_length
+from hermes_cli.skin_engine import get_active_icon as _icon
 from typing import Any, Dict, Optional
 
 _SB = "class:status-bar"
@@ -57,12 +58,12 @@ class CLIStatusBarMixin:
         the *current* cache regime); falls back to the session-lifetime ratio."""
         delta_pct = snapshot.get("cache_hit_pct")
         if delta_pct is not None:
-            return float(delta_pct), f"◎ {float(delta_pct):.{precision}f}%"
+            return float(delta_pct), f"{_icon('cache')} {float(delta_pct):.{precision}f}%"
         cache_read = snapshot.get("session_cache_read_tokens", 0)
         prompt_total = snapshot.get("session_prompt_tokens", 0)
         if cache_read > 0 and prompt_total > 0:
             cache_pct = cache_read / prompt_total * 100
-            return cache_pct, f"◎ {cache_pct:.{precision}f}%"
+            return cache_pct, f"{_icon('cache')} {cache_pct:.{precision}f}%"
         return None
 
     def _cache_hit_rate_style(self, cache_pct: float) -> str:
@@ -149,7 +150,7 @@ class CLIStatusBarMixin:
     def _build_context_bar(self, percent_used: Optional[int], width: int = 10) -> str:
         safe_percent = max(0, min(100, percent_used or 0))
         filled = round((safe_percent / 100) * width)
-        return f"[{('█' * filled) + ('░' * max(0, width - filled))}]"
+        return f"[{(_icon('context_fill') * filled) + (_icon('context_empty') * max(0, width - filled))}]"
 
     @staticmethod
     def _format_prompt_elapsed(
@@ -158,7 +159,7 @@ class CLIStatusBarMixin:
         visible at every scale so it increments smoothly (``1m 59s → 2m → 2m 1s``). ⏱ while
         live, ⏲ frozen — width-1 glyphs (no variation selector) keep the bar aligned."""
         if prompt_start_time is None and prompt_duration == 0.0:
-            return "⏲ 0s"
+            return f"{_icon('elapsed_idle')} 0s"
         if prompt_start_time is not None:
             elapsed = max(0.0, time.time() - prompt_start_time)
         else:
@@ -175,7 +176,7 @@ class CLIStatusBarMixin:
             time_str = f"{minutes}m {seconds}s" if seconds else f"{minutes}m"
         else:
             time_str = f"{int(elapsed)}s"
-        return f"{'⏱' if live else '⏲'} {time_str}"
+        return f"{_icon('elapsed_live' if live else 'elapsed_idle')} {time_str}"
 
     @staticmethod
     def _format_idle_since(last_finished_at: Optional[float], turn_live: bool) -> str:
@@ -184,7 +185,7 @@ class CLIStatusBarMixin:
         from cli import format_duration_compact
         if turn_live or last_finished_at is None:
             return ""
-        return f"✓ {format_duration_compact(max(0.0, time.time() - last_finished_at))}"
+        return f"{_icon('idle_since')} {format_duration_compact(max(0.0, time.time() - last_finished_at))}"
 
     def _get_status_bar_snapshot(self) -> Dict[str, Any]:
         from cli import _reverse_alias_for_display, datetime, format_duration_compact
@@ -962,15 +963,16 @@ class CLIStatusBarMixin:
         label = self._voice_record_key_label()
         if self._voice_recording:
             if compact:
-                return [("class:voice-status-recording", " ● REC ")]
-            return [("class:voice-status-recording", f" ● REC  {label} to stop ")]
+                return [("class:voice-status-recording", f" {_icon('recording')} REC ")]
+            return [("class:voice-status-recording", f" {_icon('recording')} REC  {label} to stop ")]
         if self._voice_processing:
-            return [("class:voice-status", " ◉ STT " if compact else " ◉ Transcribing... ")]
+            glyph = _icon("transcribing")
+            return [("class:voice-status", f" {glyph} STT " if compact else f" {glyph} Transcribing... ")]
         if compact:
-            return [("class:voice-status", f" 🎤 {label} ")]
+            return [("class:voice-status", f" {_icon('voice')} {label} ")]
         tts = " | TTS on" if self._voice_tts else ""
         cont = " | Continuous" if self._voice_continuous else ""
-        return [("class:voice-status", f" 🎤 Voice mode{tts}{cont}  —  {label} to record ")]
+        return [("class:voice-status", f" {_icon('voice')} Voice mode{tts}{cont}  —  {label} to record ")]
 
     # ── status bar rendering ──────────────────────────────────────────────────
 
@@ -982,7 +984,7 @@ class CLIStatusBarMixin:
             return ""
         used = snapshot.get("goal_turns_used") or 0
         max_turns = snapshot.get("goal_max_turns") or 0
-        return f"⊙ goal {used}/{max_turns}" if max_turns else "⊙ goal"
+        return f"{_icon('goal')} goal {used}/{max_turns}" if max_turns else f"{_icon('goal')} goal"
 
     def _get_status_bar_field_set(self) -> Optional[frozenset]:
         """Visible status-bar fields from ``display.status_bar.fields`` (module-level
@@ -1035,9 +1037,9 @@ class CLIStatusBarMixin:
 
         if _ok("model"):
             if styled:
-                segs.append([(_SB, " ☤ "), (_STRONG, model_short)])
+                segs.append([(_SB, f" {_icon('brand')} "), (_STRONG, model_short)])
             else:
-                segs.append([("", f"☤ {model_short}")])
+                segs.append([("", f"{_icon('brand')} {model_short}")])
         narrow, wide = width < 52, width >= 76
         if narrow:
             # Narrow bars put duration ahead of the goal segment; the other tiers reverse it.
@@ -1068,19 +1070,19 @@ class CLIStatusBarMixin:
                 add("cache_hit", self._cache_hit_rate_style(cache[0]), cache[1])
             if wide:
                 for name, key, glyph in (
-                    ("latency", "avg_latency_label", "◷"), ("tps", "avg_velocity_label", "↑")):
+                    ("latency", "avg_latency_label", _icon("latency")), ("tps", "avg_velocity_label", _icon("throughput"))):
                     label = snapshot.get(key) or ""
                     if label:
                         add(name, _DIM, f"{glyph} {label}")
-            add_count("compressions", "compressions", "🗜️", self._compression_count_style)
-            add_count("bg_tasks", "active_background_tasks", "▶")
-            add_count("bg_processes", "active_background_processes", "⚙")
-            add_count("bg_subagents", "active_background_subagents", "⛓")
+            add_count("compressions", "compressions", _icon("compressions"), self._compression_count_style)
+            add_count("bg_tasks", "active_background_tasks", _icon("bg_tasks"))
+            add_count("bg_processes", "active_background_processes", _icon("bg_processes"))
+            add_count("bg_subagents", "active_background_subagents", _icon("bg_subagents"))
         if goal_segment:
             add("goal", _STRONG, goal_segment)
         git_branch = snapshot.get("git_branch") or ""
         if git_branch:
-            add("git_branch", _DIM, f"⎇ {git_branch}")
+            add("git_branch", _DIM, f"{_icon('git_branch')} {git_branch}")
         if not narrow:
             add("duration", _DIM, duration_label)
         if wide:
@@ -1091,7 +1093,7 @@ class CLIStatusBarMixin:
         if focus_label:
             add("focus", _STRONG, focus_label)
         if yolo_active:
-            add("yolo", "class:status-bar-yolo", "⚠ YOLO")
+            add("yolo", "class:status-bar-yolo", f"{_icon('yolo')} YOLO")
         if wide:
             # Session token total (Σ) — opt-in only via an explicit fields list.
             total_tokens = snapshot.get("session_total_tokens", 0)
@@ -1112,7 +1114,7 @@ class CLIStatusBarMixin:
             session_title = (snapshot.get("session_title") or "") if show_title else ""
             segs = self._status_bar_segments(
                 snapshot, width, field_set, self._is_session_yolo_active(), styled=False)
-            parts = ["".join(t for _, t in seg) for seg in segs] or [f"☤ {model_short}"]
+            parts = ["".join(t for _, t in seg) for seg in segs] or [f"{_icon('brand')} {model_short}"]
             # Narrow bars always join the battery with │; wider tiers use the tier separator.
             if battery_label:
                 parts.insert(0, battery_label)
@@ -1122,7 +1124,7 @@ class CLIStatusBarMixin:
                 text = (" · " if width < 76 else " │ ").join(parts)
             return self._right_align_status_title(text, session_title, width)
         except Exception:
-            return f"☤ {self.model if getattr(self, 'model', None) else 'Hermes'}"
+            return f"{_icon('brand')} {self.model if getattr(self, 'model', None) else 'Hermes'}"
 
     def _get_status_bar_fragments(self):
         if (
@@ -1145,7 +1147,7 @@ class CLIStatusBarMixin:
                 snapshot, width, field_set, self._is_session_yolo_active(), styled=True)
             sep = " · " if width < 76 else " │ "
             frags: list = []
-            for seg in segs or [[(_SB, " ☤ "), (_STRONG, snapshot["model_short"])]]:
+            for seg in segs or [[(_SB, f" {_icon('brand')} "), (_STRONG, snapshot["model_short"])]]:
                 if frags:
                     frags.append((_DIM, sep))
                 frags.extend(seg)
@@ -1196,7 +1198,7 @@ class CLIStatusBarMixin:
         W = max(12, min(width - 4, 80))
 
         n = len(stash_list)
-        hdr_prefix_str = f"╭─ 📌 Stash ({n} item{'s' if n != 1 else ''}) "
+        hdr_prefix_str = f"╭─ {_icon('stash')} Stash ({n} item{'s' if n != 1 else ''}) "
         HDR_SUFFIX = " Ctrl+S ─╮"
         FTR_PREFIX = "╰"
         FTR_SUFFIX = " ↑↓ Enter=restore  D=delete  Esc ─╯"
@@ -1204,7 +1206,7 @@ class CLIStatusBarMixin:
         # On narrow terminals the full hint text is wider than the box: drop to compact
         # affordances rather than letting the frame bleed past the right edge.
         if cw(hdr_prefix_str) + cw(HDR_SUFFIX) > W:
-            hdr_prefix_str = f"╭─ 📌 {n} "
+            hdr_prefix_str = f"╭─ {_icon('stash')} {n} "
             HDR_SUFFIX = "─╮"
         if cw(FTR_PREFIX) + cw(FTR_SUFFIX) > W:
             FTR_SUFFIX = " ↑↓ ⏎ D Esc ─╯"
@@ -1223,7 +1225,7 @@ class CLIStatusBarMixin:
         line(f"{hdr_prefix_str}{'─' * hdr_dashes}{HDR_SUFFIX}", "class:subagent-border")
         for i, item in enumerate(stash_list):
             age = self._fmt_stash_age(item["stashed_at"])
-            marker = "►" if i == cursor else " "
+            marker = _icon("list_cursor") if i == cursor else " "
             prefix = f" {marker} [{i + 1}] {age:<10} "
             if cw(prefix) > INNER - 2:
                 prefix = f" {marker} [{i + 1}] "
