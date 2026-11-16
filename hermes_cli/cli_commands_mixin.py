@@ -2303,8 +2303,9 @@ class CLICommandsMixin:
             progress=lambda text: _cp(_dim_line(text)),
             last_user_message=last_user_message_content(getattr(self, "conversation_history", None)),
         )
+        from hermes_cli.skin_engine import skin_notice
         for line in result.output.splitlines():
-            _cp(f"  {line}")
+            _cp(f"  {skin_notice(line)}")
         if result.prompt:
             queued = self._kick_goal(result.prompt)
             if not result.kickoff:

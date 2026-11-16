@@ -35,9 +35,10 @@ _QUEUE_VERBS: dict[str, tuple[str, bool]] = {
 def _print_decision_message(decision: dict) -> bool:
     """Print a manager decision's ``message`` (if any) via _cprint; True when one was printed."""
     from cli import _cprint
+    from hermes_cli.skin_engine import skin_notice
     msg = decision.get("message") or ""
     if msg:
-        _cprint(f"  {msg}")
+        _cprint(f"  {skin_notice(msg)}")
     return bool(msg)
 
 
