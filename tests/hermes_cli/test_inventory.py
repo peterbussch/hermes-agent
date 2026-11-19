@@ -711,3 +711,33 @@ def test_picker_metadata_uses_one_config_read_for_real_models_dev_lookups(tmp_pa
         for model in models[:3]
     }
     assert large_row["featured_models"] == models
+
+
+def _moa_row(is_current=False):
+    return {"slug": "moa", "name": "Mixture of Agents", "models": ["default"], "total_models": 1,
+            "is_current": is_current, "is_user_defined": False, "source": "virtual"}
+
+
+def _picker_slugs(ctx, moa_row):
+    with (
+        _list_auth_returning([]),
+        patch("hermes_cli.inventory._local_runtime_row", return_value=None),
+        patch("hermes_cli.inventory._moa_provider_row", return_value=moa_row),
+    ):
+        return [row["slug"] for row in build_models_payload(ctx)["providers"]]
+
+
+def test_moa_row_hidden_when_excluded():
+    ctx = ConfigContext(current_provider="orig", current_model="m", current_base_url="",
+                        user_providers={}, custom_providers=[], excluded_providers=["moa"])
+    assert "moa" not in _picker_slugs(ctx, _moa_row())
+
+
+def test_moa_row_shown_when_not_excluded():
+    assert _picker_slugs(_empty_ctx(), _moa_row()) == ["moa"]
+
+
+def test_moa_row_kept_when_current_even_if_excluded():
+    ctx = ConfigContext(current_provider="moa", current_model="default", current_base_url="",
+                        user_providers={}, custom_providers=[], excluded_providers=["moa"])
+    assert "moa" in _picker_slugs(ctx, _moa_row(is_current=True))
