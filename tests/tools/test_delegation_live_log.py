@@ -210,9 +210,9 @@ def test_sync_result_includes_live_run_pointers(tmp_path, monkeypatch):
     child._delegate_output_schema = None
 
     with (
-        patch("tools.delegate_tool._load_config", return_value={}),
+        patch("tools.delegate_tool_config._load_config", return_value={}),
         patch(
-            "tools.delegate_tool._resolve_delegation_credentials",
+            "tools.delegate_tool_routes._resolve_delegation_credentials",
             return_value=_CREDS,
         ),
         patch(

@@ -444,8 +444,30 @@ def _search_attempt_record(provider_name: str, response: Any, *, query: str) -> 
     return record
 
 
+class ProviderSearchError(RuntimeError):
+    """A provider's runtime failure, named after the provider that raised it."""
+
+    def __init__(self, provider_name: str, cause: BaseException):
+        super().__init__(f"{provider_name}: {cause}")
+        self.provider_name = provider_name
+
+
 def _search_with_fallback(providers, query: str, limit: int) -> dict[str, Any]:
-    """Try providers until one returns at least one concrete search result."""
+    """Try providers until one returns at least one concrete search result. With no fallback in
+    the chain the provider's own answer stands: its pre-flight errors propagate to the dispatcher's
+    error envelope and no circuit state is consulted."""
+    if len(providers) == 1:
+        provider = providers[0]
+        try:
+            response = provider.search(query, limit)
+        except (ValueError, ImportError):
+            raise  # pre-flight: missing key or SDK, reported verbatim
+        except Exception as exc:
+            raise ProviderSearchError(provider.name, exc) from exc
+        if response.get("success"):
+            response = dict(response)
+            response["data"] = {**(response.get("data") or {}), "provider": provider.name, "fallback": False}
+        return response
     provenance: list[dict[str, Any]] = []
     for position, provider in enumerate(providers):
         if _search_circuit_open(provider.name):
@@ -478,10 +500,39 @@ def _search_with_fallback(providers, query: str, limit: int) -> dict[str, Any]:
             "provider": None, "fallback": len(provenance) > 1, "provenance": provenance}
 
 
+def _billed_gateway_route(provider) -> bool:
+    """True when *provider* would serve a call through the Nous tool gateway, which is billed.
+    Only the managed search route may fall back onto it (``_managed_search_fallback``), so the
+    configured-provider chain never adds such a provider as a fallback."""
+    name = getattr(provider, "name", "")
+    try:
+        if name == "firecrawl":
+            from plugins.web.firecrawl.provider import _get_direct_firecrawl_config, _is_tool_gateway_ready
+            return _get_direct_firecrawl_config() is None and _is_tool_gateway_ready()
+        if name == "perplexity":
+            from agent.web_search_provider import get_provider_env
+            return not get_provider_env("PERPLEXITY_API_KEY")
+    except Exception:  # an unreadable route is not a free one
+        return True
+    return False
+
+
+def _credential_free(provider) -> bool:
+    """A registry provider that needs no credential (ddgs): the keyless tier ``web.keyless_rescue``
+    switches off. Fork providers without ``KEY_ENV`` (local_browser, jina) are not registry-tier."""
+    return getattr(provider, "KEY_ENV", None) == ""
+
+
 def _provider_chain(primary, candidates):
+    """The configured provider, then capable fallbacks that do not bill through the Nous gateway,
+    and no credential-free fallback while ``web.keyless_rescue`` is off."""
+    from tools.web_tools_rescue import _keyless_rescue_enabled
+    keyless_ok = _keyless_rescue_enabled()
+    fallbacks = [candidate for candidate in candidates
+                 if not _billed_gateway_route(candidate) and (keyless_ok or not _credential_free(candidate))]
     if primary is None:
-        return list(candidates)
-    return [primary] + [candidate for candidate in candidates
+        return fallbacks
+    return [primary] + [candidate for candidate in fallbacks
                         if candidate is not primary and candidate.name != primary.name]
 
 
@@ -720,7 +771,8 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         else:
             logger.info("Web search via %s: query_sha256=%s (limit: %d)",
                         provider.name, query_sha256[:12], limit)
-            candidates = _provider_chain(
+            # The managed route has its own per-call fallback (``_managed_search_fallback``).
+            candidates = [provider] if _managed_web_search() else _provider_chain(
                 provider, get_provider_candidates(capability="search", configured=provider.name),
             )
             response_data = _memoized_search(provider, query, limit, providers=candidates)
@@ -751,7 +803,14 @@ def _memoized_search(provider, query: str, limit: int, *, providers=None) -> dic
 
     def _paid_search() -> tuple[dict, bool]:
         fetch_limit = bucket_limit(limit)
-        resp = _search_with_fallback(providers or [provider], query, fetch_limit)
+        try:
+            resp = _search_with_fallback(providers or [provider], query, fetch_limit)
+        except Exception as exc:
+            # As upstream: a raised failure still gets the managed fallback or the keyless rescue.
+            if _managed_web_search() or _rescue_eligible(provider):
+                resp = {"success": False, "error": str(exc)}
+            else:
+                raise
         if not resp.get("success"):
             error = _redact_web_failure(resp.get("error", ""), query=query)
             managed = _managed_search_fallback(provider, error, query, fetch_limit)
