@@ -1,6 +1,6 @@
 """Parallel.ai web search and extraction via the GA SDK.
 
-The paid route uses ``parallel-web>=1.3.3,<2``. Anonymous keyless fallback
+The paid route uses the GA SDK (``parallel-web==1.3.3``). Anonymous keyless fallback
 remains available through Hermes' shared web-provider ring.
 """
 
@@ -23,11 +23,11 @@ from plugins.web._common import (
     keyless_search,
     keyless_variant_schema,
     lazy_ensure,
-    page_error,
     run_extract_async,
     run_search,
     search_ok,
     use_keyless,
+    vendor_error_entry,
     web_hit,
 )
 
@@ -70,11 +70,11 @@ def _credential_id(api_key: str) -> bytes:
 
 
 def _ensure_parallel_sdk_installed() -> None:
-    lazy_ensure("search.parallel")
+    lazy_ensure("parallel-web")
 
 
 def _client(slot: str, identity_slot: str, cls_name: str) -> Any:
-    import tools.web_tools as web_tools
+    from tools import web_tools
 
     api_key = _get_parallel_api_key()
     if not api_key:
@@ -113,7 +113,7 @@ def _get_async_client() -> Any:
 
 
 def _reset_clients_for_tests() -> None:
-    import tools.web_tools as web_tools
+    from tools import web_tools
 
     with _CLIENT_CACHE_LOCK:
         web_tools._parallel_client = None
@@ -153,13 +153,13 @@ class ParallelWebSearchProvider(BaseWebSearchProvider):
     def is_available(self) -> bool:
         return bool(_get_parallel_api_key())
 
-    def search(self, query: str, limit: int = 5) -> Dict[str, Any]:
-        def _body() -> Dict[str, Any]:
+    def search(self, query: str, limit: int = 5) -> dict[str, Any]:
+        def _body() -> dict[str, Any]:
             api_key = _get_parallel_api_key()
             if use_keyless("parallel", api_key):
                 return keyless_search("Parallel", "parallel", query, limit, logger)
 
-            import tools.web_tools as web_tools
+            from tools import web_tools
 
             configured_mode = (
                 web_tools._load_web_config().get("parallel_search_mode") or ""
@@ -194,8 +194,8 @@ class ParallelWebSearchProvider(BaseWebSearchProvider):
 
         return run_search("Parallel", logger, _body, sdk=True)
 
-    async def extract(self, urls: List[str], **kwargs: Any) -> List[Dict[str, Any]]:
-        async def _body() -> List[Dict[str, Any]]:
+    async def extract(self, urls: list[str], **kwargs: Any) -> list[dict[str, Any]]:
+        async def _body() -> list[dict[str, Any]]:
             api_key = _get_parallel_api_key()
             if use_keyless("parallel", api_key):
                 return await asyncio.to_thread(
@@ -215,19 +215,14 @@ class ParallelWebSearchProvider(BaseWebSearchProvider):
                 for result in response.results or []
             ]
             return results + [
-                {
-                    **page_error(
-                        error.url or "",
-                        error.content or error.error_type or "extraction failed",
-                    ),
-                    "metadata": {"sourceURL": error.url or ""},
-                }
+                vendor_error_entry(error.url or "", status=getattr(error, "http_status_code", None),
+                                   reason=error.error_type, body=error.content)
                 for error in response.errors or []
             ]
 
         return await run_extract_async("Parallel", logger, urls, _body, sdk=True)
 
-    def get_setup_schema(self) -> Dict[str, Any]:
+    def get_setup_schema(self) -> dict[str, Any]:
         return keyless_variant_schema(
             "Parallel",
             "PARALLEL_API_KEY",
@@ -241,24 +236,3 @@ class ParallelWebSearchProvider(BaseWebSearchProvider):
                 "Parallel GA SDK. Unthrottled, guaranteed service."
             ),
         )
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-_PLUGIN_COMPAT_LAZY = {
-    "WebSearchProvider": ("agent.web_search_provider", "WebSearchProvider"),
-}
-
-
-def __getattr__(name):
-    target = _PLUGIN_COMPAT_LAZY.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    import importlib
-
-    from hermes_cli.plugin_compat import warn_once
-
-    warn_once(__name__, name, *target)
-    return getattr(importlib.import_module(target[0]), target[1])
-
-
-# ---- END PLUGIN-COMPAT ----

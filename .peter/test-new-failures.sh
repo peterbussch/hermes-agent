@@ -5,13 +5,25 @@
 #   .peter/test-new-failures.sh                       # whole suite
 #   .peter/test-new-failures.sh tests/agent/ tests/tools/test_delegate.py
 #
-# Env: JOBS (default 2), KEEP_LOG=1 to keep the log.
+# Env: JOBS (default 2), KEEP_LOG=1 to keep the log, HERMES_PYTHON (default: the tree's .venv or venv).
 # Exit: 0 no new failures, 1 new failures, 2 the run failed without a parseable failure.
 set -uo pipefail
 
 ROOT=$(git rev-parse --show-toplevel) || exit 2
 cd "$ROOT" || exit 2
 LOG=$(mktemp "${TMPDIR:-/tmp}/hermes-tests.XXXXXX")
+
+# Upstream's runner provisions a PM test environment (a tool store under ~/.hermes) unless
+# HERMES_PYTHON names an interpreter with pytest; point it at this tree's venv instead.
+if [ -z "${HERMES_PYTHON:-}" ]; then
+  for candidate in "$ROOT/.venv/bin/python" "$ROOT/venv/bin/python"; do
+    if [ -x "$candidate" ] && "$candidate" -c 'import pytest' 2>/dev/null; then
+      export HERMES_PYTHON="$candidate"
+      break
+    fi
+  done
+fi
+[ -n "${HERMES_PYTHON:-}" ] || { echo "no venv with pytest under $ROOT; set HERMES_PYTHON" >&2; exit 2; }
 
 scripts/run_tests.sh -j "${JOBS:-2}" "$@" >"$LOG" 2>&1
 rc=$?

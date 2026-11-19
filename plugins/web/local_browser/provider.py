@@ -69,7 +69,7 @@ def _ensure_runtime_deps() -> Optional[str]:
             "Local browser extract requires nodriver==0.50.3 and "
             "trafilatura==2.1.0"
         )
-    except Exception as exc:  # noqa: BLE001 — lazy_deps surfaces install hints
+    except Exception as exc:
         return f"Local browser dependencies unavailable: {_redact(exc)}"
 
     if not _runtime_deps_available():
@@ -96,7 +96,7 @@ def _fallback_text(rendered_html: str) -> str:
     return "\n".join(line for line in lines if line).strip()
 
 
-def _candidate_executables() -> List[Path]:
+def _candidate_executables() -> list[Path]:
     home = Path.home()
     cache = home / "Library" / "Caches" / "ms-playwright"
     patterns = (
@@ -105,7 +105,7 @@ def _candidate_executables() -> List[Path]:
         "chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell",
     )
 
-    candidates: List[Path] = []
+    candidates: list[Path] = []
     for pattern in patterns:
         group = [path for path in cache.glob(pattern) if path.is_file()]
         candidates.extend(
@@ -147,7 +147,7 @@ class LocalBrowserWebSearchProvider(WebSearchProvider):
     def supports_extract(self) -> bool:
         return True
 
-    async def extract(self, urls: List[str], **kwargs: Any) -> List[Dict[str, Any]]:
+    async def extract(self, urls: list[str], **kwargs: Any) -> list[dict[str, Any]]:
         """Render and extract each URL with a hard per-URL timeout."""
         dep_error = _ensure_runtime_deps()
         if dep_error is not None:
@@ -176,7 +176,7 @@ class LocalBrowserWebSearchProvider(WebSearchProvider):
             ]
 
         timeout = _env_float("LOCAL_BROWSER_TIMEOUT_SECONDS", 20.0)
-        results: List[Dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
 
         for url in urls:
             try:
@@ -185,7 +185,7 @@ class LocalBrowserWebSearchProvider(WebSearchProvider):
                     timeout=timeout,
                 )
                 results.append(result)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning("Local browser extract timed out for %s", url)
                 results.append(
                     {
@@ -196,7 +196,7 @@ class LocalBrowserWebSearchProvider(WebSearchProvider):
                         "error": f"Local browser extract timed out after {timeout:g}s",
                     }
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("Local browser extract failed for %s: %s", url, exc)
                 results.append(
                     {
@@ -210,7 +210,7 @@ class LocalBrowserWebSearchProvider(WebSearchProvider):
 
         return [annotate_extraction(result) for result in results]
 
-    async def _extract_one(self, url: str, executable: Path) -> Dict[str, Any]:
+    async def _extract_one(self, url: str, executable: Path) -> dict[str, Any]:
         import nodriver as uc
         import trafilatura
 
@@ -272,12 +272,12 @@ class LocalBrowserWebSearchProvider(WebSearchProvider):
                 process = browser._process
                 try:
                     await browser.aclose()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.debug("Local browser CDP close failed: %s", _redact(exc))
                 finally:
                     try:
                         browser.stop()
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         logger.warning(
                             "Local browser process termination failed: %s",
                             _redact(exc),
@@ -286,7 +286,7 @@ class LocalBrowserWebSearchProvider(WebSearchProvider):
                         await asyncio.wait_for(
                             process.wait(), timeout=_BROWSER_EXIT_TIMEOUT_SECONDS
                         )
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         logger.warning(
                             "Local browser process did not exit after %.1fs; killing it",
                             _BROWSER_EXIT_TIMEOUT_SECONDS,
@@ -298,7 +298,7 @@ class LocalBrowserWebSearchProvider(WebSearchProvider):
                         await process.wait()
             profile_dir.cleanup()
 
-    def get_setup_schema(self) -> Dict[str, Any]:
+    def get_setup_schema(self) -> dict[str, Any]:
         return {
             "name": "Local Browser",
             "badge": "free · local",

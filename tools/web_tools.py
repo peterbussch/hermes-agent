@@ -40,7 +40,7 @@ from tools.web_tools_extract import (
     _strict_selection_error,
     _validate_extract_urls,
 )
-from tools.web_tools_rescue import _rescue_eligible, _rescue_extract, _rescue_search
+from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_extract, _rescue_search
 from tools.web_tools_truncate import (
     _effective_char_limit,
     _trim_results,
@@ -92,7 +92,7 @@ def _registry_call(func_name: str, default, *args):
     try:
         import agent.web_search_registry as registry_mod
         return getattr(registry_mod, func_name)(*args)
-    except Exception as exc:  # noqa: BLE001 — registry optional; never fatal
+    except Exception as exc:
         logger.debug("web provider registry %s%r failed: %s", func_name, args, exc)
         return default
 
@@ -112,7 +112,7 @@ def _probe(provider, method: str, context: str = "") -> Optional[bool]:
     appended to the debug log line, e.g. " during readiness check")."""
     try:
         return bool(getattr(provider, method)())
-    except Exception as exc:  # noqa: BLE001 — a broken provider is "unavailable"
+    except Exception as exc:
         name = getattr(provider, "name", provider)
         logger.debug("web provider %r.%s() raised%s: %s", name, method, context, exc)
         return None
@@ -132,9 +132,14 @@ def _get_backend() -> str:
         # Shared selection exists (use_gateway) but no shared name: firecrawl, no ladder.
         return "firecrawl"
 
-    # Never-configured install. Explicit user credentials beat the managed-gateway probe (a Nous OAuth
-    # token's tier may not grant web access; the gateway then fails at runtime with no fallback).
-    # Free tiers trail paid.
+    # Never-configured install.
+    return _autodetect_backend() or _keyless_backend() or "firecrawl"  # default (backward compat)
+
+
+def _autodetect_backend() -> Optional[str]:
+    """Autodetect rungs above the keyless tier, or None. Explicit user credentials beat the managed-gateway
+    probe (a Nous OAuth token's tier may not grant web access; the gateway then fails at runtime with no
+    fallback). Free tiers trail paid."""
     backend_candidates = (
         ("tavily", _has_env("TAVILY_API_KEY")), ("perplexity", _has_env("PERPLEXITY_API_KEY")),
         ("exa", _has_env("EXA_API_KEY")),
@@ -151,8 +156,7 @@ def _get_backend() -> str:
     for provider in _list_registered_web_providers():
         if provider.name not in _LEGACY_WEB_BACKENDS and _probe(provider, "is_available"):
             return provider.name
-
-    return _keyless_backend() or "firecrawl"  # default (backward compat)
+    return None
 
 
 def _keyless_backend() -> Optional[str]:
@@ -167,19 +171,47 @@ def _keyless_backend() -> Optional[str]:
                 provider = _registered_web_provider(name)
                 if provider is not None and _probe(provider, "is_keyless_available"):
                     return name
-    except Exception as exc:  # noqa: BLE001 — registry optional; never fatal
+    except Exception as exc:
         logger.debug("keyless fallback walk failed: %s", exc)
     return None
 
 
+def _managed_web_search() -> bool:
+    """True when web_search is on the managed Nous route: the stored ``nous`` selection (a
+    ``web.search_backend: nous`` pin, else the shared one), or a never-configured install whose
+    autodetect lands on the gateway — the entitled Firecrawl gateway, or free Perplexity fast search
+    for any Nous identity when nothing else is configured (search-only: the extract ladder is
+    untouched). A stored vendor selection never is."""
+    search_pin = _configured_backend("search_backend")
+    if search_pin:
+        return search_pin == NOUS_MANAGED_PROVIDER
+    selected = read_selection("web")
+    if selected is not None:
+        return selected == NOUS_MANAGED_PROVIDER
+    backend = _autodetect_backend()
+    if backend == "firecrawl":
+        return not (_has_env("FIRECRAWL_API_KEY") or _has_env("FIRECRAWL_API_URL")) and _is_tool_gateway_ready()
+    from tools.managed_tool_gateway import peek_nous_access_token, resolve_free_search_gateway
+    return backend is None and resolve_free_search_gateway(token_reader=peek_nous_access_token) is not None
+
+
 def _get_search_backend() -> str:
-    """Backend for web_search: ``web.search_backend`` (strict, no probe) > ``web.backend`` > autodetect."""
-    return _get_capability_backend("search")
+    """Backend for web_search: ``web.search_backend`` (strict, no probe) > ``web.backend`` > autodetect.
+    The managed Nous route (a ``nous`` pin or shared selection) serves search from Perplexity (extract
+    stays on Firecrawl); managed Firecrawl is the per-call fallback, see ``_memoized_search``."""
+    pin = _configured_backend("search_backend")
+    if pin and pin != NOUS_MANAGED_PROVIDER:
+        return pin
+    return "perplexity" if _managed_web_search() else _get_capability_backend("search")
 
 
 def _get_extract_backend() -> str:
-    """Backend for web_extract: ``web.extract_backend`` (strict, no probe) > ``web.backend`` > autodetect."""
-    return _get_capability_backend("extract")
+    """Backend for web_extract: ``web.extract_backend`` (strict, no probe) > ``web.backend`` > autodetect.
+    A ``nous`` pin is managed Firecrawl; the client picks the gateway route for that capability."""
+    pin = _configured_backend("extract_backend")
+    if pin == NOUS_MANAGED_PROVIDER:
+        return "firecrawl"
+    return pin or _get_capability_backend("extract")
 
 
 def _get_capability_backend(capability: str) -> str:
@@ -199,7 +231,7 @@ def _get_capability_backend(capability: str) -> str:
         candidates = registry_mod.get_provider_candidates(capability=capability)
         if candidates:
             return candidates[0].name
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("capability-aware backend selection failed: %s", exc)
     return _get_backend()
 
@@ -207,7 +239,7 @@ def _get_capability_backend(capability: str) -> str:
 def _ddgs_package_importable() -> bool:
     """ddgs is the only backend gated on package presence; single symbol so tests can patch it."""
     try:
-        import ddgs  # noqa: F401
+        import ddgs
         return True
     except ImportError:
         return False
@@ -233,7 +265,7 @@ _BUILTIN_AVAILABILITY = {
     "firecrawl": lambda: check_firecrawl_api_key(),
     "tavily": lambda: _has_env("TAVILY_API_KEY")
     or any(_configured_backend(k) == "tavily" for k in ("backend", "search_backend", "extract_backend")),
-    "perplexity": lambda: _has_env("PERPLEXITY_API_KEY"),
+    "perplexity": lambda: _has_env("PERPLEXITY_API_KEY") or _managed_web_search(),
     "searxng": lambda: _has_env("SEARXNG_URL"),
     "brave-free": lambda: _has_env("BRAVE_SEARCH_API_KEY"),
     "ddgs": lambda: _ddgs_package_importable(),
@@ -269,7 +301,7 @@ def _web_requires_env() -> list[str]:
     Contract: set var -> tool sees it; extras are harmless for the not-logged-in."""
     return [
         "EXA_API_KEY", "PARALLEL_API_KEY", "TAVILY_API_KEY", "PERPLEXITY_API_KEY", "KEENABLE_API_KEY", "FIRECRAWL_API_KEY",
-        "FIRECRAWL_API_URL", "FIRECRAWL_GATEWAY_URL", "TOOL_GATEWAY_DOMAIN", "TOOL_GATEWAY_SCHEME",
+        "FIRECRAWL_API_URL", "FIRECRAWL_GATEWAY_URL", "PERPLEXITY_GATEWAY_URL", "TOOL_GATEWAY_DOMAIN", "TOOL_GATEWAY_SCHEME",
         "TOOL_GATEWAY_USER_TOKEN",
     ]
 
@@ -297,7 +329,7 @@ def _ensure_web_plugins_loaded() -> None:
     try:
         from hermes_cli.plugins import _ensure_plugins_discovered
         _ensure_plugins_discovered()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         # Warning, not debug: a broken plugin import is otherwise invisible.
         logger.warning("Web plugin discovery failed (non-fatal): %s", exc)
 
@@ -321,7 +353,7 @@ def _redact_web_failure(value: Any, *, query: Optional[str] = None) -> str:
 _SEARCH_FAILURE_THRESHOLD = 3
 _SEARCH_COOLDOWN_SECONDS = 120.0
 _SEARCH_CIRCUIT_LOCK = threading.Lock()
-_SEARCH_CIRCUIT: Dict[str, Dict[str, float]] = {}
+_SEARCH_CIRCUIT: dict[str, dict[str, float]] = {}
 
 
 def _reset_search_circuit_for_tests() -> None:
@@ -364,13 +396,13 @@ def _record_search_provider_operational(provider_name: str) -> None:
         _SEARCH_CIRCUIT.pop(provider_name, None)
 
 
-def _usable_search_results(results: Any) -> List[Dict[str, Any]]:
+def _usable_search_results(results: Any) -> list[dict[str, Any]]:
     """Keep concrete HTTP(S) search results and discard interstitial junk."""
     from urllib.parse import urlsplit
 
     from plugins.web.local_browser.content_quality import classify_extraction
 
-    usable: List[Dict[str, Any]] = []
+    usable: list[dict[str, Any]] = []
     for item in results if isinstance(results, list) else []:
         if not isinstance(item, dict):
             continue
@@ -386,7 +418,7 @@ def _usable_search_results(results: Any) -> List[Dict[str, Any]]:
     return usable
 
 
-def _search_attempt_record(provider_name: str, response: Any, *, query: str) -> Dict[str, Any]:
+def _search_attempt_record(provider_name: str, response: Any, *, query: str) -> dict[str, Any]:
     if not isinstance(response, dict):
         return {"provider": provider_name, "status": "error",
                 "error": f"invalid response type: {type(response).__name__}"}
@@ -398,7 +430,7 @@ def _search_attempt_record(provider_name: str, response: Any, *, query: str) -> 
     usable = _usable_search_results(web)
     if usable:
         return {"provider": provider_name, "status": "success", "results_count": len(usable)}
-    record: Dict[str, Any] = {
+    record: dict[str, Any] = {
         "provider": provider_name, "status": "empty", "error": "provider returned no usable search results",
     }
     details = {key: value for key, value in data.items() if key != "web" and value not in (None, "", [], {})}
@@ -412,9 +444,9 @@ def _search_attempt_record(provider_name: str, response: Any, *, query: str) -> 
     return record
 
 
-def _search_with_fallback(providers, query: str, limit: int) -> Dict[str, Any]:
+def _search_with_fallback(providers, query: str, limit: int) -> dict[str, Any]:
     """Try providers until one returns at least one concrete search result."""
-    provenance: List[Dict[str, Any]] = []
+    provenance: list[dict[str, Any]] = []
     for position, provider in enumerate(providers):
         if _search_circuit_open(provider.name):
             provenance.append({"provider": provider.name, "status": "circuit_open",
@@ -422,7 +454,7 @@ def _search_with_fallback(providers, query: str, limit: int) -> Dict[str, Any]:
             continue
         try:
             response = provider.search(query, limit)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _record_search_provider_failure(provider.name)
             provenance.append({"provider": provider.name, "status": "error",
                                "error": _redact_web_failure(exc, query=query)})
@@ -453,7 +485,7 @@ def _provider_chain(primary, candidates):
                         if candidate is not primary and candidate.name != primary.name]
 
 
-async def _extract_known_json_url(url: str) -> Optional[Dict[str, Any]]:
+async def _extract_known_json_url(url: str) -> Optional[dict[str, Any]]:
     """Fetch the exact public FXTwitter JSON endpoint before generic readers."""
     from urllib.parse import urlsplit
 
@@ -483,25 +515,25 @@ async def _extract_known_json_url(url: str) -> Optional[Dict[str, Any]]:
         content = json.dumps(payload, indent=2, ensure_ascii=False)
         return {"url": url, "title": f"FXTwitter status {expected_id}", "content": content,
                 "raw_content": content, "metadata": {"provider": "direct_json", "sourceURL": url, "validated": True}}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return {"url": url, "title": "", "content": "", "raw_content": "",
                 "error": f"Direct FXTwitter JSON extract failed: {_redact_web_failure(exc)}"}
 
 
-def _quality_score(result: Dict[str, Any]) -> float:
+def _quality_score(result: dict[str, Any]) -> float:
     base = {"article": 10.0, "partial": 5.0, "placeholder": 1.0, "login_wall": 1.0,
             "challenge": 1.0, "empty": 0.0}.get(result.get("content_class"), 0.0)
     return base + float(result.get("completeness") or 0.0)
 
 
-async def _extract_with_fallback(providers, urls: List[str], *, format: str) -> List[Dict[str, Any]]:
+async def _extract_with_fallback(providers, urls: list[str], *, format: str) -> list[dict[str, Any]]:
     """Retry only degraded URLs, then use keyless rescue if the whole batch still failed."""
     from plugins.web.local_browser.content_quality import annotate_extraction
 
-    attempts: Dict[int, List[Dict[str, Any]]] = {i: [] for i in range(len(urls))}
-    best: Dict[int, Dict[str, Any]] = {}
-    selected_provider: Dict[int, str] = {}
-    unresolved: List[int] = []
+    attempts: dict[int, list[dict[str, Any]]] = {i: [] for i in range(len(urls))}
+    best: dict[int, dict[str, Any]] = {}
+    selected_provider: dict[int, str] = {}
+    unresolved: list[int] = []
     for index, url in enumerate(urls):
         direct = await _extract_known_json_url(url)
         if direct is None:
@@ -521,7 +553,7 @@ async def _extract_with_fallback(providers, urls: List[str], *, format: str) -> 
             unresolved.append(index)
 
     primary_indices = list(unresolved)
-    primary_results: Dict[int, Dict[str, Any]] = {}
+    primary_results: dict[int, dict[str, Any]] = {}
     for provider_position, provider in enumerate(providers):
         if not unresolved:
             break
@@ -537,7 +569,7 @@ async def _extract_with_fallback(providers, urls: List[str], *, format: str) -> 
             )
             if not isinstance(raw, list):
                 raise TypeError(f"{provider.name} returned {type(raw).__name__}, expected list")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             display = getattr(provider, "display_name", provider.name)
             raw = [
                 {
@@ -550,7 +582,7 @@ async def _extract_with_fallback(providers, urls: List[str], *, format: str) -> 
                 for url in requested_urls
             ]
 
-        by_url: Dict[str, Dict[str, Any]] = {}
+        by_url: dict[str, dict[str, Any]] = {}
         for item in raw:
             if not isinstance(item, dict):
                 continue
@@ -558,7 +590,7 @@ async def _extract_with_fallback(providers, urls: List[str], *, format: str) -> 
             if returned_url in requested_urls and returned_url not in by_url:
                 by_url[returned_url] = item
 
-        next_unresolved: List[int] = []
+        next_unresolved: list[int] = []
         for index in requested_indices:
             requested_url = urls[index]
             matched = by_url.get(requested_url)
@@ -615,7 +647,7 @@ async def _extract_with_fallback(providers, urls: List[str], *, format: str) -> 
             if not candidate.get("error"):
                 best[index], selected_provider[index] = candidate, "keyless_rescue"
 
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     for index, url in enumerate(urls):
         selected = dict(best.get(index, annotate_extraction({
             "url": url, "title": "", "content": "", "raw_content": "",
@@ -655,6 +687,10 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         "original_response_size": 0, "final_response_size": 0,
     }
 
+    if not isinstance(query, str) or not query.strip():
+        # Every backend rejects an empty query; refusing here keeps the model's malformed call from
+        # walking the whole provider fallback chain and gives it an error it can act on.
+        return tool_error("web_search needs a non-empty 'query' string.", success=False)
     try:
         from tools.interrupt import is_interrupted
         if is_interrupted():
@@ -716,18 +752,18 @@ def _memoized_search(provider, query: str, limit: int, *, providers=None) -> dic
     def _paid_search() -> tuple[dict, bool]:
         fetch_limit = bucket_limit(limit)
         resp = _search_with_fallback(providers or [provider], query, fetch_limit)
-        if not resp.get("success") and _rescue_eligible(provider):
-            rescued = _rescue_search(
-                provider.name,
-                _redact_web_failure(resp.get("error", ""), query=query),
-                query,
-                fetch_limit,
-            )
-            if rescued.get("success"):
-                # Rescue is one-shot by contract: the next call must retry the
-                # configured backend rather than inherit its circuit state.
-                _record_search_provider_operational(provider.name)
-            return rescued, True
+        if not resp.get("success"):
+            error = _redact_web_failure(resp.get("error", ""), query=query)
+            managed = _managed_search_fallback(provider, error, query, fetch_limit)
+            if managed is not None:
+                return managed, True
+            if _rescue_eligible(provider):
+                rescued = _rescue_search(provider.name, error, query, fetch_limit)
+                if rescued.get("success"):
+                    # Rescue is one-shot by contract: the next call must retry the
+                    # configured backend rather than inherit its circuit state.
+                    _record_search_provider_operational(provider.name)
+                return rescued, True
         used_primary = (
             resp.get("success")
             and (resp.get("data") or {}).get("provider") == provider.name
@@ -747,7 +783,7 @@ def _memoized_search(provider, query: str, limit: int, *, providers=None) -> dic
     return slice_search_response(response_data, limit)
 
 
-async def web_extract_tool(urls: List[Any], format: str = None, char_limit: Optional[int] = None) -> str:
+async def web_extract_tool(urls: list[Any], format: str | None = None, char_limit: Optional[int] = None) -> str:
     """Extract clean page content (no LLM) from URLs via the configured backend.
 
     Pages over ``char_limit`` (default web.extract_char_limit or 15000) are head+tail truncated with a footer
@@ -811,7 +847,7 @@ async def web_extract_tool(urls: List[Any], format: str = None, char_limit: Opti
         _finish_debug("web_extract_tool", debug_call_data)
         return cleaned_result
     except Exception as e:
-        return _finish_debug("web_extract_tool", debug_call_data, f"Error extracting content: {str(e)}")
+        return _finish_debug("web_extract_tool", debug_call_data, f"Error extracting content: {e!s}")
 
 
 def _provider_is_ready(provider) -> bool:
@@ -866,7 +902,7 @@ def check_web_api_key() -> bool:
             if _provider_is_ready(provider):
                 return True
         return False
-    except Exception as exc:  # noqa: BLE001 — registry optional; never fatal
+    except Exception as exc:
         logger.debug("web provider registry availability check failed: %s", exc)
         return False
 
@@ -876,7 +912,7 @@ from tools.registry import registry, tool_error
 
 WEB_SEARCH_SCHEMA = {
     "name": "web_search",
-    "description": "Search the web for information. Returns up to 5 results by default with titles, URLs, and descriptions. The query is passed through to the configured backend, so operators such as site:domain, filetype:pdf, intitle:word, -term, and \"exact phrase\" may work when the backend supports them.",
+    "description": "Search the web: returns titles, URLs and snippets (5 by default). Read pages with web_extract. The query is passed through to the configured backend, so operators such as site:domain, filetype:pdf, intitle:word, -term, and \"exact phrase\" may work when the backend supports them.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -898,7 +934,7 @@ WEB_SEARCH_SCHEMA = {
 
 WEB_EXTRACT_SCHEMA = {
     "name": "web_extract",
-    "description": "Extract content from web page URLs. Returns clean page content in markdown/text (no LLM summarization — fast). Also works with PDF URLs (arxiv papers, documents) — pass the PDF link directly. Pages within the char budget (default 15000) return whole; larger pages return a head+tail window with a footer telling you the full text's saved file path and the read_file call to page through the omitted middle. Inline images appear as [IMAGE: alt] placeholders; real image URLs are kept as links. If a URL fails or times out, use the browser tool instead.",
+    "description": "Extract content from web page URLs. Returns clean page content in markdown/text (no LLM summarization — fast). Also works with PDF URLs (arxiv papers, documents) — pass the PDF link directly. Pages within the char budget (default 15000) return whole; larger pages return a head+tail window with a footer telling you the full text's saved file path and the read_file call to page through the omitted middle. Inline images appear as [IMAGE: alt] placeholders; real image URLs are kept as links. If a URL fails, times out, or needs JS, login or clicks, use a browser tool instead.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -933,37 +969,3 @@ registry.register(
     check_fn=check_web_api_key, requires_env=_web_requires_env(), is_async=True, emoji="📄",
     max_result_size_chars=100_000,
 )
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-import re  # noqa: F401,E402
-import sys  # noqa: F401,E402
-from typing import TYPE_CHECKING  # noqa: F401,E402
-
-_PLUGIN_COMPAT_LAZY = {
-    'DEFAULT_EXTRACT_CHAR_LIMIT': ('tools.web_tools_truncate', 'DEFAULT_EXTRACT_CHAR_LIMIT'),
-    'Firecrawl': ('plugins.web.firecrawl.provider', 'Firecrawl'),
-    'MAX_STORED_TEXT_CHARS': ('tools.web_tools_truncate', 'MAX_STORED_TEXT_CHARS'),
-    'build_vendor_gateway_url': ('tools.managed_tool_gateway', 'build_vendor_gateway_url'),
-    'managed_nous_tools_enabled': ('tools.tool_backend_helpers', 'managed_nous_tools_enabled'),
-    'normalize_url_for_request': ('tools.url_safety', 'normalize_url_for_request'),
-    'nous_tool_gateway_unavailable_message': ('tools.tool_backend_helpers', 'nous_tool_gateway_unavailable_message'),
-    'prefers_gateway': ('tools.tool_backend_helpers', 'prefers_gateway'),
-    'resolve_managed_tool_gateway': ('tools.managed_tool_gateway', 'resolve_managed_tool_gateway'),
-    'sensitive_query_param_name': ('tools.url_safety', 'sensitive_query_param_name'),
-}
-
-
-def __getattr__(name):  # PEP 562 — lazy so no import cycles
-    target = _PLUGIN_COMPAT_LAZY.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    import importlib
-
-    from hermes_cli.plugin_compat import warn_once
-    warn_once(__name__, name, *target)
-    return getattr(importlib.import_module(target[0]), target[1])
-# ---- END PLUGIN-COMPAT ----

@@ -37,7 +37,7 @@ _PLACEHOLDER_RE = re.compile(
 )
 
 
-def classify_extraction(result: Mapping[str, Any]) -> Dict[str, Any]:
+def classify_extraction(result: Mapping[str, Any]) -> dict[str, Any]:
     """Return quality fields for a legacy-shaped extraction result.
 
     The classifier is deliberately conservative: short text is ``partial``,
@@ -117,7 +117,7 @@ def classify_extraction(result: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-def annotate_extraction(result: Mapping[str, Any]) -> Dict[str, Any]:
+def annotate_extraction(result: Mapping[str, Any]) -> dict[str, Any]:
     """Copy *result* and attach the canonical semantic quality fields."""
     annotated = dict(result)
     annotated.update(classify_extraction(result))

@@ -27,21 +27,26 @@ deploying.
 
 ## Worktrees and testing
 
-- Worktrees live in `~/Code/hermes-campaign-worktrees/<name>`. `scripts/run_tests.sh` falls
-  back to this checkout's `venv`. A worktree that needs its own venv:
-  `uv sync --locked --python 3.11 --extra all --extra dev` (`--extra dev` alone breaks the
-  gateway import).
+- Worktrees live in `~/Code/hermes-agent-worktrees/<name>` (merges) or
+  `~/Code/hermes-campaign-worktrees/<name>`. Since the 2026-11 merge the application needs
+  Python 3.14 (every runtime dependency is marked `python_version >= '3.14'`), so a worktree
+  needs its own venv: `uv sync --locked --python 3.14 --extra all --group dev` plus the extras
+  the live venv carries (list in the merge commit message).
+- Upstream's `scripts/run_tests.sh` provisions a PM test environment (about 1.4 GB of tools
+  under `~/.hermes/tools`, `~/.hermes/installs`, `~/.hermes/cache/uv`) unless `HERMES_PYTHON`
+  names an interpreter with pytest. Always set it; `.peter/test-new-failures.sh` does.
+- Never start the merged code (`hermes_cli.main`, any `hermes` subcommand, even `--help`)
+  without a scratch `HERMES_HOME`: the boot bootstrap migrates that home's config.yaml to the
+  newest version, fetches the plugin catalog and may start the default-plugin installer.
 - `.peter/test-new-failures.sh [paths...]` wraps `scripts/run_tests.sh` and exits 1 only on
   failures missing from `.peter/known-failures.txt`. It also lists known failures that now
-  pass, so prune the list when it says so. `tests/agent/` alone takes about 9 minutes at
-  `JOBS=3`.
+  pass, so prune the list when it says so.
 
 ## Making a change live
 
 1. Test in the worktree with `.peter/test-new-failures.sh` on the affected paths.
-2. Smoke the worktree's code before it goes live: from the worktree,
-   `~/Code/hermes-agent/venv/bin/python -m hermes_cli.main --version` imports the worktree's
-   package, not this checkout's.
+2. Smoke the worktree's code before it goes live, from the worktree with its own venv and a
+   scratch `HERMES_HOME`: `HERMES_HOME=<scratch> .venv/bin/python -m hermes_cli.main --version`.
 3. `git -C ~/Code/hermes-agent merge --ff-only <branch>`. New CLI processes run it at once.
 4. If gateway code changed, restart it only when no dispatch is in flight (no
    `hermes-submit`, `hermes-dispatch`, `hermes chat -q` or `hermes -z` processes, no running

@@ -1,11 +1,12 @@
 """Tool output a compaction drops, shown to the summarizer first.
 
-Compaction replaces old tool results with one-line stubs before the summary is built: the phase-1 prune
-(head, middle, and part of the tail) and, in lean mode, the stale-tail demotion. The serializer then cuts
-whatever tool output is left to ``_CONTENT_MAX`` characters. A fact the agent read in a tool result and
-never restated reached neither the summary nor the retained tail. ``DroppedToolOutput`` holds the replaced
-text for one ``compress()`` call, and ``SummaryToolOutputMixin`` puts it back into the summarizer input
-under a bound derived from the summary model's own context window.
+Compaction replaces old tool results with one-line stubs: the phase-1 prune (head and part of the tail)
+and, in lean mode, the stale-tail demotion after the summary. The summarizer reads the window's original
+rows (``summary_view``), but the serializer cuts each to ``_CONTENT_MAX`` characters, and it never reads the
+head or tail. A fact the agent read in a tool result and never restated reached neither the summary nor the
+retained rows (only the byte-exact archive a stub names). ``DroppedToolOutput`` holds that text for one
+``compress()`` call, and ``SummaryToolOutputMixin`` puts it into the summarizer input under a bound derived
+from the summary model's own context window.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Iterable, Iterator, NamedTuple, Optional, Sequence
 
 from agent.model_metadata import CHARS_PER_TOKEN
 
@@ -53,12 +54,12 @@ class DroppedToolOutput:
     """
 
     def __init__(self) -> None:
-        self._originals: Dict[int, Tuple[Dict[str, Any], str]] = {}
-        self.before_window: List[Dict[str, Any]] = []
-        self.after_window: List[Dict[str, Any]] = []
-        self.calls: Dict[str, tuple] = {}
+        self._originals: dict[int, tuple[dict[str, Any], str]] = {}
+        self.before_window: list[dict[str, Any]] = []
+        self.after_window: list[dict[str, Any]] = []
+        self.calls: dict[str, tuple] = {}
 
-    def note_rewrite(self, before: Sequence[Dict[str, Any]], after: Sequence[Dict[str, Any]]) -> None:
+    def note_rewrite(self, before: Sequence[dict[str, Any]], after: Sequence[dict[str, Any]]) -> None:
         """Record every tool result an index-aligned rewrite pass shortened. A duplicate stub is skipped:
         the newer copy carries the same text. A row rewritten twice keeps its first text."""
         for old, new in zip(before, after):
@@ -69,17 +70,32 @@ class DroppedToolOutput:
                 continue
             self._originals[id(new)] = (new, self._originals.pop(id(old), (old, was))[1])
 
-    def original(self, row: Dict[str, Any]) -> Optional[str]:
+    def note_pending(self, rows: Iterable[dict[str, Any]]) -> None:
+        """Record rows a rewrite AFTER the summary will shorten (lean tail demotion): their current text is
+        what the summarizer should be shown."""
+        for row in rows:
+            content = row.get("content")
+            if row.get("role") == "tool" and isinstance(content, str):
+                self._originals.setdefault(id(row), (row, content))
+
+    def original(self, row: dict[str, Any]) -> Optional[str]:
         entry = self._originals.get(id(row))
         return entry[1] if entry is not None and entry[0] is row else None
 
     def bind_window(
-        self, messages: Sequence[Dict[str, Any]], start: int, end: int, calls: Dict[str, tuple],
+        self, messages: Sequence[dict[str, Any]], start: int, end: int, calls: dict[str, tuple],
     ) -> None:
         """Split the stubbed rows that stay in the transcript into those before and after the summarized
-        window. The summarizer never sees those turns, so their output needs its own records."""
-        self.before_window = [m for m in messages[:start] if self.original(m) is not None]
-        self.after_window = [m for m in messages[end:] if self.original(m) is not None]
+        window. The summarizer never sees those turns, so their output needs its own records. A tool whose
+        pruned form is a correctness filter (``summary_view``'s keep-pruned set) is never put back."""
+        from agent.context_compressor_window import _SUMMARY_KEEPS_PRUNED_FORM
+
+        def _shown(m: dict[str, Any]) -> bool:
+            name = calls.get(m.get("tool_call_id") or "", (m.get("tool_name") or "",))[0]
+            return self.original(m) is not None and name not in _SUMMARY_KEEPS_PRUNED_FORM
+
+        self.before_window = [m for m in messages[:start] if _shown(m)]
+        self.after_window = [m for m in messages[end:] if _shown(m)]
         self.calls = calls
 
 
@@ -98,6 +114,45 @@ def dropped_tool_output_scope(dropped: Optional[DroppedToolOutput]) -> Iterator[
         yield
     finally:
         _DROPPED.reset(token)
+
+
+class ToolOutputInput(NamedTuple):
+    """The summarizer's records with tool output put back. ``records`` stay 1:1 with the summarized turns;
+    ``before``/``after`` carry stubbed rows that stay in the transcript; ``cap`` bounds the whole input;
+    ``note`` must follow the turns whenever any tool output was put back ("" otherwise)."""
+
+    records: list[str]
+    before: list[str]
+    after: list[str]
+    cap: int
+    note: str
+
+
+def with_retained_tool_output(
+    typed: list[dict[str, Any]], before: Sequence[str], after: Sequence[str],
+) -> list[dict[str, Any]]:
+    """Typed summarizer turns with the ``before``/``after`` records added as assistant text, the role the
+    typed input gives tool output that has no call in the window: it can never pass for a user turn. The
+    first message stays a user message and the last a non-user one, as ``typed_summary_messages`` leaves them."""
+    from agent.context_compressor_typed_input import _CONVERSATION_START
+
+    out = list(typed)
+    if before:
+        block = {"role": "assistant", "content": "\n\n".join(before)}
+        if out and out[0].get("role") == "user" and out[0].get("content") == _CONVERSATION_START:
+            out.insert(1, block)
+        else:
+            out[:0] = [{"role": "user", "content": _CONVERSATION_START}, block]
+    if after:
+        text = "\n\n".join(after)
+        last = out[-1] if out else None
+        if last is not None and last.get("role") == "assistant" and not last.get("tool_calls"):
+            out[-1] = {**last, "content": f"{last.get('content') or ''}\n\n{text}".lstrip("\n")}
+        else:
+            if not out:
+                out.append({"role": "user", "content": _CONVERSATION_START})
+            out.append({"role": "assistant", "content": text})
+    return out
 
 
 class _Entry(NamedTuple):
@@ -150,7 +205,7 @@ class SummaryToolOutputMixin:
             window = min(window, main_window)
         return min(int(window * ratio * CHARS_PER_TOKEN), SUMMARY_TOOL_OUTPUT_MAX_CHARS)
 
-    def _tool_output_label(self, row: Dict[str, Any], calls: Dict[str, tuple]) -> str:
+    def _tool_output_label(self, row: dict[str, Any], calls: dict[str, tuple]) -> str:
         """Record header for a retained row: its call is outside the summarizer window, so name it here."""
         from agent.context_compressor import _redact_compaction_text
 
@@ -164,36 +219,38 @@ class SummaryToolOutputMixin:
             "this output is removed]: "
         )
 
-    def _records_with_tool_output(
-        self, turns: List[Dict[str, Any]], records: List[str],
-    ) -> Tuple[List[str], int, str]:
-        """Return ``(records, input_cap, note)`` for the summarizer, with tool output put back where it
-        fits; ``note`` is the instruction that must follow the turns then, else "".
+    def _records_with_tool_output(self, turns: list[dict[str, Any]], records: list[str]) -> ToolOutputInput:
+        """The summarizer's records with tool output put back where it fits (see ``ToolOutputInput``).
 
-        Three kinds of tool result gain text: window rows the prune stubbed, window rows the serializer
-        cuts to ``_CONTENT_MAX``, and stubbed rows that stay in the transcript outside the window (their
-        records go before or after the window's, in transcript order). They share the room left under
-        ``summary_input_budget_chars`` evenly, so the input stays bounded however much was dropped; when
-        even a stub-sized share does not fit, the records are returned unchanged."""
+        Three kinds of tool result gain text: window rows still stubbed (a summary_view that could not align
+        the originals), window rows the serializer cuts to ``_CONTENT_MAX``, and stubbed rows that stay in
+        the transcript outside the window (their records go before or after the window's, in transcript
+        order). They share the room left under ``summary_input_budget_chars`` evenly, so the input stays
+        bounded however much was dropped; when even a stub-sized share does not fit, the records are
+        returned unchanged."""
         from agent.context_compressor import _MEDIA_DIRECTIVE_RE, _redact_compaction_text
+        from agent.context_compressor_window import _SUMMARY_KEEPS_PRUNED_FORM
 
         cap = self._SUMMARY_INPUT_MAX_CHARS
+        unchanged = ToolOutputInput(list(records), [], [], cap, "")
         budget = self.summary_input_budget_chars()
         if budget <= 0 or len(records) != len(turns):
-            return records, cap, ""
+            return unchanged
         cap = max(cap, budget)
         dropped = _DROPPED.get() or DroppedToolOutput()
 
         def _clean(text: str) -> str:
             return _MEDIA_DIRECTIVE_RE.sub("[media attachment]", _redact_compaction_text(text))
 
-        entries: List[_Entry] = [
+        entries: list[_Entry] = [
             _Entry(_BEFORE, self._tool_output_label(row, dropped.calls), _clean(dropped.original(row)), True)
             for row in dropped.before_window
         ]
         for index, turn in enumerate(turns):
             if turn.get("role") != "tool":
                 continue
+            if dropped.calls.get(turn.get("tool_call_id") or "", ("",))[0] in _SUMMARY_KEEPS_PRUNED_FORM:
+                continue  # its pruned form is a correctness filter, not a size cut
             text, stubbed = dropped.original(turn), True
             if text is None:
                 text, stubbed = turn.get("content"), False
@@ -206,7 +263,7 @@ class SummaryToolOutputMixin:
         ]
         base = sum(map(len, records)) + _RECORD_SEPARATOR_CHARS * max(len(records) - 1, 0)
 
-        def _share(candidates: List[_Entry]) -> int:
+        def _share(candidates: list[_Entry]) -> int:
             replaced = sum(len(records[e.slot]) for e in candidates if e.slot >= 0)
             headers = sum(len(e.header) + (_RECORD_SEPARATOR_CHARS if e.slot < 0 else 0) for e in candidates)
             return _even_cap([len(e.text) for e in candidates], budget - (base - replaced) - headers)
@@ -218,7 +275,7 @@ class SummaryToolOutputMixin:
             entries = [e for e in entries if e.stubbed]
             per_result = _share(entries)
         if not entries or per_result < _MIN_RESTORED_CHARS:
-            return records, cap, ""
+            return unchanged._replace(cap=cap)
 
         out, before, after = list(records), [], []
         for entry in entries:
@@ -238,4 +295,4 @@ class SummaryToolOutputMixin:
         if isinstance(telemetry, dict):
             telemetry["summary_input_tool_results"] = len(entries)
             telemetry["summary_input_tool_chars"] = shown
-        return before + out + after, cap, SUMMARY_TOOL_OUTPUT_NOTE
+        return ToolOutputInput(out, before, after, cap, SUMMARY_TOOL_OUTPUT_NOTE)
