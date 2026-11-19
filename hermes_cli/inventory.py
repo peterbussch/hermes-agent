@@ -115,8 +115,11 @@ def build_models_payload(
 
             rows = [r for r in rows if not _is_managed_custom(r)]
 
+    # The virtual row is added after list_authenticated_providers() applied excluded_providers, so the
+    # exclusion is applied here too; a session already on moa keeps its row.
     moa_row = _moa_provider_row(ctx.current_provider)
-    if moa_row is not None:
+    moa_excluded = "moa" in {str(p).lower() for p in (ctx.excluded_providers or [])}
+    if moa_row is not None and (not moa_excluded or moa_row.get("is_current")):
         rows = [moa_row] + _without_slug(rows, "moa")
 
     if explicit_only:
