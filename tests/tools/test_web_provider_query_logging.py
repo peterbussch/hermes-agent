@@ -44,8 +44,9 @@ def test_firecrawl_routine_log_fingerprints_query(monkeypatch, caplog):
     from plugins.web.firecrawl import provider
 
     client = SimpleNamespace(search=lambda **_kwargs: {"web": []})
-    monkeypatch.setattr(provider, "_get_firecrawl_client", lambda: client)
-    monkeypatch.setattr(provider, "_use_keyless_ring", lambda: False)
+    # The client and the keyless check are per capability (``"search"``).
+    monkeypatch.setattr(provider, "_get_firecrawl_client", lambda *_args: client)
+    monkeypatch.setattr(provider, "_use_keyless_ring", lambda *_args: False)
     query = "sensitive firecrawl marker"
 
     with caplog.at_level(logging.INFO, logger=provider.logger.name):

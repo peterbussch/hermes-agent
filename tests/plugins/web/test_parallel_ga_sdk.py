@@ -513,11 +513,14 @@ async def test_extract_preserves_content_fallback_and_per_url_errors(monkeypatch
             "raw_content": "excerpt one\n\nexcerpt two",
             "metadata": {"sourceURL": "https://excerpt.example", "title": ""},
         },
+        # A vendor error carrying the origin's HTTP status is the page's own answer (upstream's
+        # vendor_error_entry): the status names the error and the body stays as content, so a batch
+        # of such pages never triggers the keyless rescue.
         {
             "url": "https://blocked.example",
             "title": "",
-            "content": "",
-            "error": "robots denied",
+            "content": "robots denied",
+            "error": "HTTP 403 from origin",
             "metadata": {"sourceURL": "https://blocked.example"},
         },
     ]
