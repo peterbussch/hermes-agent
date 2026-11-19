@@ -78,7 +78,7 @@ def _record_health_failure(
                 _failure_streaks[failure_kind] = 0
 
 
-def _cooldown_result(url: str) -> Dict[str, Any]:
+def _cooldown_result(url: str) -> dict[str, Any]:
     remaining, reason = _cooldown_state()
     return {
         "url": url,
@@ -124,7 +124,7 @@ class JinaReaderWebSearchProvider(WebSearchProvider):
     def supports_extract(self) -> bool:
         return True
 
-    def extract(self, urls: List[str], **kwargs: Any) -> List[Dict[str, Any]]:
+    def extract(self, urls: list[str], **kwargs: Any) -> list[dict[str, Any]]:
         """Extract one or more URLs as markdown.
 
         Returns one legacy-shaped result per URL. Provider-level failures are
@@ -141,7 +141,7 @@ class JinaReaderWebSearchProvider(WebSearchProvider):
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        results: List[Dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
         timeout = httpx.Timeout(10.0, connect=3.0, read=10.0)
 
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
@@ -214,7 +214,7 @@ class JinaReaderWebSearchProvider(WebSearchProvider):
                             "error": f"Jina Reader request failed: {_redact(exc)}",
                         }
                     )
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     logger.warning("Jina Reader extract error for %s: %s", url, exc)
                     results.append(
                         {
@@ -228,7 +228,7 @@ class JinaReaderWebSearchProvider(WebSearchProvider):
 
         return results
 
-    def get_setup_schema(self) -> Dict[str, Any]:
+    def get_setup_schema(self) -> dict[str, Any]:
         return {
             "name": "Jina Reader",
             "badge": "free · no key",

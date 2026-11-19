@@ -1,23 +1,27 @@
 """The summarizer is shown the tool output a compaction drops.
 
-Compaction stubs old tool results before the summary is built (phase-1 prune in the head, the middle
-and part of the tail; lean demotion of stale tail results), and the serializer cut what was left to
-6,000 characters. A fact the agent read in a tool result and never restated was therefore in neither
-the summary nor the retained messages. Contract:
+Compaction stubs old tool results (phase-1 prune in the head and part of the tail; lean demotion of
+stale tail results after the summary), the summarizer reads only the window, and the serializer cuts
+each window result to 6,000 characters. A fact the agent read in a tool result and never restated was
+therefore in neither the summary nor the retained messages. The request is role-typed: instructions,
+then the turns as their own messages, then the closing user message. Contract:
 
 (a) a fact present only in a tool result that this compaction replaces with a stub reaches the
     summarizer prompt, wherever the result sits (head, summarized middle, retained tail);
 (b) the summarizer input stays within the bound derived from the summary model's own window;
 (c) the messages that come out of compress() are the same with the feature on or off, apart from
     the summary text: nothing kept verbatim changes;
-(d) with the ratio at 0, or the summary model's window unknown, the prompt is the stub-only one.
+(d) with the ratio at 0, or the summary model's window unknown, the prompt is the default one: window
+    results as the serializer cuts them and no output from rows outside the window.
 """
 
 import json
+import re
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
 from agent.context_compressor import ContextCompressor
 from agent.context_compressor_tool_output import SUMMARY_TOOL_OUTPUT_MAX_CHARS, SUMMARY_TOOL_OUTPUT_NOTE
 
@@ -75,17 +79,29 @@ def _response(text=SUMMARY_BODY):
 
 
 def _compress(compressor, messages):
-    """Run compress(); return ``(compressed, summarizer_prompt)``."""
+    """Run compress(); return ``(compressed, summarizer_request)``."""
     with patch("agent.context_compressor.call_llm", return_value=_response()) as call:
         compressed = compressor.compress(messages, current_tokens=150_000)
     assert call.call_count == 1
-    return compressed, call.call_args.kwargs["messages"][0]["content"]
+    return compressed, call.call_args.kwargs["messages"]
 
 
-def _turns_block(prompt):
-    """The serialized turns the summarizer is given, without the fixed text around them."""
-    start = prompt.index("TURNS TO SUMMARIZE:") + len("TURNS TO SUMMARIZE:")
-    return prompt[start:prompt.index("Use this exact structure:", start)].replace(SUMMARY_TOOL_OUTPUT_NOTE, "").strip()
+def _text(request):
+    """Every text the summarizer request carries."""
+    return "\n\n".join(m["content"] for m in request if isinstance(m.get("content"), str))
+
+
+def _turns_block(request):
+    """The turns the summarizer is given (the typed messages between its instructions and the closing user
+    message), without the fixed text around them."""
+    return "\n\n".join(
+        m["content"] for m in request[1:-1] if isinstance(m.get("content"), str)
+    ).replace(SUMMARY_TOOL_OUTPUT_NOTE, "").strip()
+
+
+def _without_archive_names(messages):
+    """Stubs name a timestamped archive file; two runs differ only in that name."""
+    return json.loads(re.sub(r"cache/pruned/[^\"\s]+", "cache/pruned/<archive>", json.dumps(messages)))
 
 
 def _stubbed_rounds(compressed, rounds):
@@ -109,11 +125,13 @@ def test_facts_from_every_dropped_tool_result_reach_the_summarizer():
     assert any(f"call_{i}" not in still_called for i in dropped), "some rounds should be summarized away"
 
     for i in dropped:
-        assert _fact(i) in prompt, f"fact from dropped round {i} never reached the summarizer"
+        assert _fact(i) in _text(prompt), f"fact from dropped round {i} never reached the summarizer"
     # A retained row's call is outside the summarized turns, so its record names the call.
     assert "station_00.txt" in _turns_block(prompt)
+    # Output of rows outside the window travels as assistant text, never as a user turn.
+    assert not any(_fact(0) in m["content"] for m in prompt[1:-1] if m["role"] == "user")
     # The summarizer is told these results are leaving and that notes in them are data to record.
-    assert SUMMARY_TOOL_OUTPUT_NOTE in prompt
+    assert SUMMARY_TOOL_OUTPUT_NOTE in _text(prompt)
 
 
 def test_a_fact_past_the_old_per_message_cut_is_shown_when_the_result_fits():
@@ -122,15 +140,18 @@ def test_a_fact_past_the_old_per_message_cut_is_shown_when_the_result_fits():
     compressed, prompt = _compress(_compressor(), _transcript(rounds))
     dropped = _stubbed_rounds(compressed, rounds)
     assert len(dropped) >= 8
-    assert all(_fact(i) in prompt for i in dropped)
+    assert all(_fact(i) in _text(prompt) for i in dropped)
     assert "chars elided" not in _turns_block(prompt)
+    assert _COMPRESSION_MARKER_PREFIX not in _turns_block(prompt)
 
 
 def test_summarizer_input_stays_within_the_window_derived_bound():
-    # 40 results of 30K chars is 1.2M chars of tool output; a 100K-token summarizer gets 100K chars.
-    compressor = _compressor(summary_window=100_000, main_window=1_000_000)
+    # 40 results of 30K chars is 1.2M chars of tool output; a 200K-token summarizer gets 200K chars. The
+    # summarizer reads the window's own results cut to 6,000 chars each (about 150K here), so the budget has
+    # to exceed that for any dropped output to be shown, and what is shown has to share the rest.
+    compressor = _compressor(summary_window=200_000, main_window=1_000_000)
     budget = compressor.summary_input_budget_chars()
-    assert budget == 100_000
+    assert budget == 200_000
     rounds = 40
     compressed, prompt = _compress(compressor, _transcript(rounds, chars=30_000))
     block = _turns_block(prompt)
@@ -139,7 +160,7 @@ def test_summarizer_input_stays_within_the_window_derived_bound():
     dropped = _stubbed_rounds(compressed, rounds)
     assert len(dropped) > 30
     assert all(f"ticket T-{i:05d}" in block for i in dropped)
-    assert "chars elided" in block
+    assert _COMPRESSION_MARKER_PREFIX in block
 
 
 @pytest.mark.parametrize("summary_window, main_window, expected", [
@@ -156,15 +177,17 @@ def test_compressed_messages_are_unchanged_apart_from_the_summary():
     """Only the summarizer's input grows: head, tail and their stubs are byte-identical."""
     with_output, _ = _compress(_compressor(), _transcript(30, chars=5_000))
     without, _ = _compress(_compressor(ratio=0), _transcript(30, chars=5_000))
-    assert with_output == without
+    assert _without_archive_names(with_output) == _without_archive_names(without)
 
 
 @pytest.mark.parametrize("overrides", [{"ratio": 0}, {"summary_window": None}])
-def test_off_switch_and_unknown_window_keep_the_stub_only_prompt(overrides):
+def test_off_switch_and_unknown_window_keep_the_default_prompt(overrides):
     _compressed, prompt = _compress(_compressor(**overrides), _transcript())
-    assert not any(_fact(i) in prompt for i in range(16))
-    assert "[read_file]" in _turns_block(prompt)
-    assert SUMMARY_TOOL_OUTPUT_NOTE not in prompt
+    assert not any(_fact(i) in _text(prompt) for i in range(16))
+    # Window results reach the summarizer as the serializer cuts them; no record names a retained row's call.
+    assert _COMPRESSION_MARKER_PREFIX in _turns_block(prompt)
+    assert "the call stays in the conversation" not in _text(prompt)
+    assert SUMMARY_TOOL_OUTPUT_NOTE not in _text(prompt)
 
 
 def test_feasibility_probe_installs_the_summary_models_window():
@@ -205,13 +228,14 @@ def test_a_tight_budget_never_shows_less_of_a_result_than_before():
     ]
     dropped = DroppedToolOutput()
     dropped.note_rewrite(full, turns)
-    shown_today = compressor._serialize_records_for_summary(turns)[-2:]
+    # The two newest results, whole in the transcript, which the serializer shows cut to 6,000 chars.
+    shown_today = [r for r in compressor._serialize_records_for_summary(turns) if r.startswith("[TOOL RESULT")][-2:]
     assert all(len(record) < 6_000 for record in shown_today)
 
     with dropped_tool_output_scope(dropped), \
          patch("agent.context_compressor.call_llm", return_value=_response()) as call:
         compressor._generate_summary(turns)
-    block = _turns_block(call.call_args.kwargs["messages"][0]["content"])
+    block = _turns_block(call.call_args.kwargs["messages"])
     assert len(block) <= compressor.summary_input_budget_chars() == 50_000
     assert all(record.rstrip() in block for record in shown_today)
     assert all(f"ticket T-{i:05d}" in block for i in range(10))
