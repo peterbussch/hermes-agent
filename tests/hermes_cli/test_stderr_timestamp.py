@@ -337,3 +337,22 @@ def test_wrapper_forwards_sigusr1_restart_request_to_child(tmp_path):
 
     assert rc == GATEWAY_SERVICE_RESTART_EXIT_CODE
     assert "restart requested" in log_path.read_text(encoding="utf-8")
+
+
+def test_benign_malloc_line_is_dropped_and_log_rotates(tmp_path, monkeypatch):
+    import io
+    from hermes_cli import stderr_timestamp as st
+
+    monkeypatch.setattr(st, "_LOG_MAX_BYTES", 200)
+    log = tmp_path / "gateway.error.log"
+    noise = b"python3(123) MallocStackLogging: can't turn off malloc stack logging because it was not enabled.\n"
+    real = b"x" * 60 + b"\n"
+    st._copy_stderr_with_timestamps(io.BytesIO(noise + real * 12), log)
+
+    logs = sorted(tmp_path.glob("gateway.error.log*"))
+    rotated = [p.name for p in logs]
+    assert "gateway.error.log.1" in rotated
+    assert len([n for n in rotated if n.startswith("gateway.error.log.")]) <= st._LOG_BACKUPS
+    text = "".join(p.read_text() for p in logs)
+    assert "MallocStackLogging" not in text
+    assert text.count("x" * 60) >= 1

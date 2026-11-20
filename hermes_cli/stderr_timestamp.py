@@ -48,10 +48,37 @@ def _open_log(log_path: Path) -> TextIO:
     return log_path.open("a", encoding="utf-8", buffering=1)
 
 
+# macOS libmalloc prints this from every child Python process on some hosts; it says nothing
+# was enabled, and on a busy batch day it was over half of the gateway error log.
+_BENIGN_STDERR = re.compile(r"MallocStackLogging: can't turn off malloc stack logging because it was not enabled")
+_LOG_MAX_BYTES = 20 * 1024 * 1024
+_LOG_BACKUPS = 3
+
+
+def _rotate(log_path: Path) -> None:
+    """Shift ``log`` → ``log.1`` → … → ``log.N``, dropping the oldest."""
+    for n in range(_LOG_BACKUPS - 1, 0, -1):
+        older = log_path.with_name(f"{log_path.name}.{n}")
+        if older.exists():
+            older.replace(log_path.with_name(f"{log_path.name}.{n + 1}"))
+    if log_path.exists():
+        log_path.replace(log_path.with_name(f"{log_path.name}.1"))
+
+
 def _copy_stderr_with_timestamps(stderr: BinaryIO, log_path: Path) -> None:
-    with _open_log(log_path) as log_file:
+    log_file = _open_log(log_path)
+    try:
         for raw_line in iter(stderr.readline, b""):
-            _write_timestamped_line(log_file, raw_line.decode("utf-8", errors="replace"))
+            line = raw_line.decode("utf-8", errors="replace")
+            if _BENIGN_STDERR.search(line):
+                continue
+            _write_timestamped_line(log_file, line)
+            if log_file.tell() >= _LOG_MAX_BYTES:
+                log_file.close()
+                _rotate(log_path)
+                log_file = _open_log(log_path)
+    finally:
+        log_file.close()
 
 
 def _copy_stdout_with_timestamps(stdout: BinaryIO) -> None:
