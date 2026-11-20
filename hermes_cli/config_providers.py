@@ -108,7 +108,8 @@ _CAMEL_ALIASES: dict[str, str] = {
     "defaultModel": "default_model",
     "contextLength": "context_length",
     "rateLimitDelay": "rate_limit_delay",
-    "sessionAffinityHeader": "session_affinity_header"}
+    "sessionAffinityHeader": "session_affinity_header",
+    "promptCacheKey": "prompt_cache_key"}
 
 # Every field a provider entry may store its address under (v12 migrations write ``api``).
 ENDPOINT_ADDRESS_FIELDS = ("base_url", "url", "api",
@@ -123,7 +124,7 @@ _KNOWN_PROVIDER_KEYS = {
     "api_mode", "transport", "model", "default_model", "models", "models_discovered",
     "context_length", "rate_limit_delay", "request_timeout_seconds", "stale_timeout_seconds",
     "discover_models", "extra_body", "extra_headers", "capabilities", "ssl_ca_cert", "ssl_verify",
-    "catalog_provider", "session_affinity_header",
+    "catalog_provider", "session_affinity_header", "prompt_cache_key",
     "gemini_api"}  # read by the gemini provider plugin (which Gemini API a model's calls use)
 
 
@@ -267,6 +268,7 @@ def _normalize_custom_provider_entry(
         ("context_length", lambda v: isinstance(v, int) and v > 0),
         ("rate_limit_delay", lambda v: isinstance(v, (int, float)) and v >= 0),
         ("discover_models", lambda v: isinstance(v, (bool, str))),
+        ("prompt_cache_key", lambda v: isinstance(v, bool)),
     ):
         if ok(entry.get(field)):
             normalized[field] = entry[field]
@@ -298,7 +300,7 @@ def _custom_provider_entry_to_provider_config(
     for field in (
         "name", "api_key", "key_env", "key_cmd", "models", "models_discovered", "context_length",
         "rate_limit_delay", "discover_models", "extra_body", "extra_headers",
-        "session_affinity_header", "ssl_ca_cert", "ssl_verify", "catalog_provider"):
+        "session_affinity_header", "prompt_cache_key", "ssl_ca_cert", "ssl_verify", "catalog_provider"):
         if field in normalized:
             provider_entry[field] = normalized[field]
     if "model" in normalized:
@@ -531,6 +533,21 @@ def get_custom_provider_session_affinity_header(
         if isinstance(header, str) and header.strip():
             return header.strip()
     return ""
+
+
+def get_custom_provider_prompt_cache_key(
+    base_url: str,
+    custom_providers: Optional[list[dict[str, Any]]] = None,
+    config: Optional[dict[str, Any]] = None) -> bool:
+    """True when the route-matching entry sets ``prompt_cache_key: true``.
+
+    Opt-in per provider: a gateway such as OmniRoute reads a per-conversation key from the
+    Chat Completions body, but strict OpenAI-compatible endpoints reject the unknown field.
+    """
+    for entry in _entries_for_route(base_url, custom_providers, config):
+        if entry.get("prompt_cache_key") is True:
+            return True
+    return False
 
 
 def get_custom_provider_context_length(

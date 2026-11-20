@@ -1430,6 +1430,16 @@ def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, re
 
 
 
+def _custom_prompt_cache_key(base_url) -> bool:
+    """A custom provider entry's ``prompt_cache_key: true`` opt-in for its route."""
+    try:
+        from hermes_cli.config import get_custom_provider_prompt_cache_key
+        return get_custom_provider_prompt_cache_key(str(base_url or ""))
+    except Exception:
+        logger.debug("custom-provider prompt_cache_key lookup skipped", exc_info=True)
+        return False
+
+
 def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
     transport = agent._get_transport()
     tools_for_api = _alias_tool_search_bridge_for_xai(agent, transport, tools_for_api)
@@ -1462,7 +1472,7 @@ def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning
         provider_preferences=_prefs or None, openrouter_min_coding_score=agent.openrouter_min_coding_score,
         supports_reasoning=agent._supports_reasoning_extra_body(),
         lmstudio_reasoning_options=agent._lmstudio_reasoning_options_cached() if _is_lmstudio else None,
-        qwen_session_metadata=_qwen_meta)
+        qwen_session_metadata=_qwen_meta, supports_prompt_cache_key=_custom_prompt_cache_key(agent.base_url))
     if _profile:
         # Profiles handle per-provider quirks via hooks fed the context above.
         return transport.build_kwargs(provider_profile=_profile, **_common)
