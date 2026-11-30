@@ -29,7 +29,7 @@ from ..conversation._store.sql_common import _non_continuation_child_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
 from ._portability import SessionPortability
-from ._retirement import prune_retired_tombstones
+from ._retirement import compact_settled_results, prune_retired_tombstones
 
 __all__ = ["SQLiteSessionMaintenance"]
 
@@ -252,6 +252,7 @@ class SQLiteSessionMaintenance(SessionPortability):
                 session_ids -= _guarded_ids(holder, conn, session_ids)
             session_ids = retire_prunable(conn, sorted(session_ids), media_root=media_root)
             prune_retired_tombstones(conn)  # every prune pass also reclaims expired deletion tombstones
+            compact_settled_results(conn)  # and drops transcript copies from day-old automated turn results
             if not session_ids:
                 return 0
             # Batched: a cron-heavy store prunes tens of thousands of ids in one call.
