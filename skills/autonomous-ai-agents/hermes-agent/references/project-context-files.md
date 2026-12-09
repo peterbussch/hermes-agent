@@ -11,11 +11,13 @@ Hermes injects project-level instructions into the system prompt by reading cont
 
 `SOUL.md` (in `$HERMES_HOME`) is independent and always loaded when present — it sets the agent's identity, not project rules.
 
+`~/.hermes.md` (in your home directory) is also independent: a global rules layer loaded in every session, from any cwd, before the project file (which wins on conflict).
+
 ### Pick the right one
 
-- **Use `.hermes.md`** when you want Hermes-specific behavior that lives above the cwd (root + subtree), or when you want rules to inherit from a parent directory. The parent walk stops at the git root, so a home-level `.hermes.md` won't leak into every project (a git repo's root is the boundary).
+- **Use `.hermes.md`** when you want Hermes-specific behavior that lives above the cwd (root + subtree), or when you want rules to inherit from a parent directory. The parent walk stops at the git root (a git repo's root is the boundary); the one exception is `~/.hermes.md`, which loads everywhere as the global layer.
 - **Use `AGENTS.md`** when the same project will also be worked on by other agents (Codex, Claude Code, OpenCode). Those tools all have their own conventions for `AGENTS.md`, and the "cwd only" contract keeps the file portable.
-- **Don't put project rules in `~/.hermes/AGENTS.md`** (or any other home-level location). When Hermes runs with that directory as cwd, the file loads — but only for that one directory. For cross-project context, use `SOUL.md` (in `$HERMES_HOME`, identity-only) or install a skill via `hermes skills install`.
+- **Don't put project rules in `~/.hermes/AGENTS.md`** (or any other home-level location). When Hermes runs with that directory as cwd, the file loads — but only for that one directory. For cross-project rules, use `~/.hermes.md`; for identity, `SOUL.md` (in `$HERMES_HOME`); for on-demand workflows, a skill via `hermes skills install`.
 
 ### Size and truncation
 

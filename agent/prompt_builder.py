@@ -1719,6 +1719,44 @@ def _project_context_suppressed(cwd: Optional[str], cwd_path: Path, allow_instal
     return cwd is None and not allow_install_tree_fallback and _is_install_tree(cwd_path)
 
 
+GLOBAL_CONTEXT_FILE_LABEL = "~/.hermes.md"
+# The user's home directory; tests point it at a tmp dir (Path.home() stays real for subprocesses).
+_user_home = Path.home
+
+
+def global_context_candidate() -> Optional[_ContextCandidate]:
+    """``~/.hermes.md``, the user-global instruction layer loaded ahead of project context in every session
+    that loads context files, as ``(label, path, content)``; None when the file is absent or home is unknown.
+
+    Project discovery reaches ``~/.hermes.md`` only from a session rooted at ``~`` (it stops at the git root,
+    or at the cwd outside git), so without this layer the user's own rules vanish in every repo and work dir."""
+    try:
+        home = _user_home().resolve()
+    except (OSError, RuntimeError):
+        return None
+    path = home / ".hermes.md"
+    if not _is_file_or_denied(path):
+        return None
+    # Same containment as project discovery from a cwd of ``~``: a symlink must stay under home and off the deny-list.
+    return GLOBAL_CONTEXT_FILE_LABEL, path, _read_context_file(path, home)
+
+
+def _same_file(a: Optional[Path], b: Path) -> bool:
+    try:
+        return a is not None and a.resolve() == b.resolve()
+    except (OSError, RuntimeError):
+        return False
+
+
+def _load_global_context(context_length: Optional[int] = None) -> tuple[str, Optional[Path]]:
+    """The ``~/.hermes.md`` section (scanned, frontmatter stripped, capped like a project ``.hermes.md``) and
+    its path; ``("", None)`` when absent, empty or refused by containment."""
+    label, path, content = global_context_candidate() or ("", None, None)
+    if path is None or not content:
+        return "", None
+    return _context_section(_strip_yaml_frontmatter(content), label, label, path, context_length), path
+
+
 def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
     """.hermes.md / HERMES.md — nearest match walking up to the git root."""
     for label, path, content in _hermes_md_candidates(cwd_path):
@@ -1777,27 +1815,29 @@ def build_context_files_prompt(
 ) -> str:
     """Discover and load context files for the system prompt (each capped, see ``_get_context_file_max_chars``).
 
-    Only ONE project context type loads, first found wins: .hermes.md/HERMES.md (walk to git root) →
-    AGENTS.md chain (git root → cwd) → CLAUDE.md (cwd) → .cursorrules + .cursor/rules/*.mdc (cwd). SOUL.md
-    from HERMES_HOME is independent and always included unless *skip_soul* (already the identity slot).
+    The user-global ``~/.hermes.md`` loads first, whatever the cwd (see ``global_context_candidate``), so the
+    project file that follows wins on conflict. Then only ONE project context type loads, first found wins:
+    .hermes.md/HERMES.md (walk to git root) → AGENTS.md chain (git root → cwd) → CLAUDE.md (cwd) →
+    .cursorrules + .cursor/rules/*.mdc (cwd). When the project .hermes.md IS ``~/.hermes.md`` (cwd ``~``), the
+    global section already carries it and later types stay shadowed. SOUL.md from HERMES_HOME is independent
+    and always included unless *skip_soul* (already the identity slot).
     """
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.hosted_tool_policy import host_feature_enabled
 
     if safe_worker_enabled() or not host_feature_enabled("context_files"):
         return ""  # hosted: the project's files are in the agent's sandbox, this host's are not its
+    global_section, global_path = _load_global_context(context_length)
+    sections = [global_section]
     cwd_path = _context_cwd_path(cwd)
-    if cwd_path is None:
-        sections = []
-    elif _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback):
+    if cwd_path is not None and _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback):
         logger.warning(
             "skipping project-context discovery: working-directory resolution fell back to the Hermes "
             "install tree (%s) — set terminal.cwd to your project directory", cwd_path,
         )
-        sections = []
-    else:
-        sections = [_load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)
-                    or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length)]
+    elif cwd_path is not None and (global_path is None or not _same_file(_find_hermes_md(cwd_path), global_path)):
+        sections.append(_load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)
+                        or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length))
     if not skip_soul:
         sections.append(load_soul_md(context_length, home_override=home_override))
     sections = [s for s in sections if s]

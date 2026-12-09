@@ -287,6 +287,27 @@ def test_shared_project_context_precedes_worktree_bytes(monkeypatch, tmp_path):
     assert "Shared project instructions." in common
 
 
+def test_global_hermes_md_rides_in_context_tier_ahead_of_project(monkeypatch, tmp_path):
+    """~/.hermes.md is cacheable per-user text: context tier, before the repo's AGENTS.md, never volatile."""
+    import agent.prompt_builder as pb
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".hermes.md").write_text("Global doctrine text.")
+    monkeypatch.setattr(pb, "_user_home", lambda: home)
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "AGENTS.md").write_text("Repo instructions.")
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(repo))
+    parts = build_system_prompt_parts(_make_agent(platform="cli"))
+    assert "Global doctrine text." not in parts["stable"] + parts["volatile"]
+    assert parts["context"].index("Global doctrine text.") < parts["context"].index("Repo instructions.")
+
+    parts = build_system_prompt_parts(_make_agent(platform="cli", skip_context_files=True))
+    assert "Global doctrine text." not in "\n\n".join(parts.values())
+
+
 def test_stored_prompt_cwd_ignores_project_host_decoys(monkeypatch, tmp_path):
     from agent.conversation_loop import _stored_prompt_matches_runtime
 

@@ -73,7 +73,21 @@ def list_context_file_sources(
     suppressed = cwd_path is not None and _pb._project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback)
     sources: list[dict[str, Any]] = []
     winner: Optional[str] = None
+    global_path: Optional[Path] = None
+    if (global_candidate := _pb.global_context_candidate()) is not None:
+        label, path, content = global_candidate
+        if content is None:
+            content, status = "", "skipped"
+        elif not content:
+            status = _empty_status(path)
+        else:
+            global_path = path
+            status = _loaded_status(content, len(f"## {label}\n\n{content}"), max_chars)
+        sources.append(_entry(label, path, content, status))
     for kind, label, path, content in _pb.discover_context_files(cwd_path) if cwd_path is not None else ():
+        if global_path is not None and kind == "hermes_md" and _pb._same_file(path, global_path):
+            winner = winner or kind  # cwd is ~: the global entry above is this file, and it still shadows ~/AGENTS.md
+            continue
         if content is None:  # refused by containment; stat would follow the link to the refused target
             content, status = "", "skipped"
         elif not content:
