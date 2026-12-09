@@ -279,3 +279,16 @@ def test_format_footer_served_model_is_opt_in_and_skips_same_model():
     assert format_runtime_footer(
         model="gpt-5.4", context_tokens=0, context_length=None, cwd="/x",
         served_model=None, fields=["served_model"]) == ""
+
+
+def test_footered_reply_supports_copy_and_deepcopy():
+    import copy
+    from gateway.runtime_footer import FooteredReply
+
+    reply = FooteredReply("hello", "model · 1s")
+    payload = {"response": reply}
+    cloned = copy.deepcopy(payload)
+    assert cloned["response"] == "hello\n\nmodel · 1s"
+    assert isinstance(cloned["response"], FooteredReply)
+    assert cloned["response"].runtime_footer == "model · 1s"
+    assert copy.copy(reply) is reply
