@@ -12,6 +12,7 @@ Hermes Agent automatically discovers and loads context files that shape how it b
 
 | File | Purpose | Discovery |
 |------|---------|-----------| 
+| **~/.hermes.md** | Your global instructions, loaded in every session before the project file | Your home directory, whatever the cwd |
 | **.hermes.md** / **HERMES.md** | Project instructions (highest priority) | Walks to git root |
 | **AGENTS.override.md** | Personal, per-directory override of AGENTS.md (typically gitignored) | CWD at startup + subdirectories progressively |
 | **AGENTS.md** | Project instructions, conventions, architecture | CWD at startup + subdirectories progressively |
@@ -22,6 +23,8 @@ Hermes Agent automatically discovers and loads context files that shape how it b
 
 :::info Priority system
 Only **one** project context type is loaded per session (first match wins): `.hermes.md` → `AGENTS.override.md` → `AGENTS.md` → `CLAUDE.md` → `.cursorrules`. **SOUL.md** is always loaded independently as the agent identity (slot #1).
+
+`~/.hermes.md` in your home directory is a separate global layer: it loads in every session that loads context files (any cwd, repo or not), before the project file, so the project file wins where they conflict. From a cwd of `~` it loads once, not twice. `--ignore-rules`, `skip_context_files` and hosted/safe-worker modes turn it off with the rest of the context files.
 
 If an `AGENTS.override.md` exists next to an `AGENTS.md`, the override is loaded **instead of** the committed file — keep a personal (usually gitignored) `AGENTS.override.md` when you want different instructions than the ones checked into the repo, without editing the tracked `AGENTS.md`.
 :::

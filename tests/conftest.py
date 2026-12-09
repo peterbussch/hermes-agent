@@ -1576,6 +1576,18 @@ def _restore_aux_runtime_main():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_global_context_file(tmp_path, monkeypatch):
+    """Point the ``~/.hermes.md`` global context layer at an empty per-test home.
+
+    HOME stays real for subprocesses, so without this every prompt-building test would load the
+    developer's own ``~/.hermes.md`` into its assertions. Tests of the layer patch ``_user_home`` again.
+    """
+    from agent import prompt_builder
+
+    monkeypatch.setattr(prompt_builder, "_user_home", lambda: tmp_path / "user-home")
+
+
+@pytest.fixture(autouse=True)
 def _moa_caches_isolated():
     """Clear module-level MoA cold-start caches before each test.
 
