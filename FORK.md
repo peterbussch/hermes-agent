@@ -6,6 +6,7 @@ deploying.
 
 ## What is live
 
+- **Maintenance mode & routing bans (2026-12-11):** Keep changes minimal; never call `agy/claude-*` (Claude uses native `claude` / `claude-sub`), never proxy `agy/` through OmniRoute, and cap concurrent gateway workers at `<= 25` (saturation cliff near 40).
 - `venv/` is an editable install of this checkout (`direct_url.json` points here), and
   `~/.local/bin/hermes` runs `venv/bin/hermes`. Every new `hermes` process, including each
   `hermes chat -q` dispatch, runs the working tree as it stands. Edit in a worktree, never
