@@ -327,7 +327,7 @@ def outside_restart_wait():
 
 
 @asynccontextmanager
-async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 1024):
+async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 1024, open_timeout: float | None = None):
     """Attach to this home's owner. ``endpoint``: an already-discovered ready owner to dial as-is
     (maintenance that must never start a gateway); default ensures one, starting it if needed.
     ``subject``: mint the ticket for this principal (the caller's authenticated dashboard user)
@@ -337,6 +337,7 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 10
     ``draining`` (``restart_wait``) instead of attached, and the ticket carries that policy so the
     owner also refuses the socket when the wait opens between discovery and the dial."""
     from websockets.asyncio.client import connect
+    from websockets.exceptions import WebSocketException
     from hermes_constants import get_hermes_home
     from hermes_cli.gateway_runtime import attachable, ensure_gateway_runtime, gateway_profile_home
     from hermes_cli.gateway_runtime_discovery import DiscoveryError
@@ -377,11 +378,23 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 10
             raise GatewayUnavailableError(f"Gateway inaccessible: {exc.reason}" + (f" ({detail})" if detail else ""),
                                           "inaccessible", exc.reason) from exc
         url, protocols = gateway_ws_target(endpoint, ticket)
+    resolved_open_timeout = open_timeout
+    if resolved_open_timeout is None:
+        raw_open_timeout = os.environ.get("HERMES_GATEWAY_OPEN_TIMEOUT", "").strip()
+        if raw_open_timeout:
+            try:
+                parsed_timeout = float(raw_open_timeout)
+                if parsed_timeout > 0:
+                    resolved_open_timeout = parsed_timeout
+            except ValueError:
+                pass
+        if resolved_open_timeout is None:
+            resolved_open_timeout = 20.0
     try:
         # The gateway is a loopback (or explicitly named) peer, never something to route through the
         # user's HTTP(S) proxy; websockets>=14 reads HTTP_PROXY/HTTPS_PROXY by default and a proxy that
-        # cannot reach 127.0.0.1 turns every launch into a 10 s open timeout.
-        async with connect(url, subprotocols=protocols, open_timeout=10, max_size=max_size,
+        # cannot reach 127.0.0.1 turns every launch into an open timeout.
+        async with connect(url, subprotocols=protocols, open_timeout=resolved_open_timeout, max_size=max_size,
                            proxy=None) as ws:
             if protocols and ws.subprotocol != GATEWAY_WS_PROTOCOL:
                 raise GatewayClientError("Gateway protocol mismatch; update/restart required")
@@ -389,5 +402,5 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 10
                 yield client
     except GatewayClientError:
         raise
-    except (OSError, TimeoutError) as exc:
+    except (OSError, TimeoutError, WebSocketException) as exc:
         raise GatewayClientError("Gateway connection failed; no local fallback") from exc

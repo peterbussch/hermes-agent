@@ -8,6 +8,7 @@ from agent.credential_pool_errors import _normalize_error_context, redact_error_
 from agent.credential_pool_selection import CredentialPoolSelectionMixin
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 
+import contextlib
 import logging
 import os
 import threading
@@ -1481,31 +1482,118 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # there was no recovery path at all). Serialize through the shared
         # cross-process auth-store flock; a waiter's in-lock re-sync picks up
         # the winner's rotated token and skips the POST.
-        with _auth_store_lock(timeout_seconds=self._single_use_refresh_lock_timeout()):
-            if self.provider == "openai-codex":
-                synced = self._sync_entry_from_auth_store(entry)
-                if synced is not entry and not force and not self._entry_needs_refresh(synced):
-                    return synced
-                return self._refresh_entry_impl(synced, force=force)
-            synced = self._sync_entry_from_pool_store(entry)
-            if self.provider == "anthropic" and synced.source == "claude_code":
-                # claude_code entries are NOT profile-owned: the refresh token
-                # lives in one shared ~/.claude/.credentials.json (or Keychain)
-                # every profile reads. The profile-scoped lock above only covers
-                # THIS profile's auth.json, so take the dedicated shared-file
-                # lock (inner, per the ordering invariant on ``_auth_store_lock``)
-                # and re-read that authoritative file before any
-                # adopt-and-return shortcut fires. The official ``claude`` CLI
-                # rotating out-of-band is handled by the sync-and-retry-once
-                # fallback in ``_recover_failed_refresh``.
-                with self._claude_code_credentials_lock():
-                    synced = self._sync_anthropic_entry_from_credentials_file(synced)
-                    if synced.refresh_token != entry.refresh_token:
+        lock_timeout = self._single_use_refresh_lock_timeout()
+        try:
+            with _auth_store_lock(timeout_seconds=lock_timeout):
+                with self._borrowed_root_refresh_lock(entry, lock_timeout):
+                    if self.provider == "openai-codex":
+                        synced = self._sync_entry_from_auth_store(entry)
+                        if synced is not entry and not self._entry_needs_refresh(synced):
+                            if not force or synced.refresh_token != entry.refresh_token:
+                                return synced
+                        return self._refresh_entry_impl(synced, force=force)
+                    synced = self._sync_entry_from_pool_store(entry)
+                    if self.provider == "anthropic" and synced.source == "claude_code":
+                        # claude_code entries are NOT profile-owned: the refresh token
+                        # lives in one shared ~/.claude/.credentials.json (or Keychain)
+                        # every profile reads. The profile-scoped lock above only covers
+                        # THIS profile's auth.json, so take the dedicated shared-file
+                        # lock (inner, per the ordering invariant on ``_auth_store_lock``)
+                        # and re-read that authoritative file before any
+                        # adopt-and-return shortcut fires. The official ``claude`` CLI
+                        # rotating out-of-band is handled by the sync-and-retry-once
+                        # fallback in ``_recover_failed_refresh``.
+                        with self._claude_code_credentials_lock():
+                            synced = self._sync_anthropic_entry_from_credentials_file(synced)
+                            if synced.refresh_token != entry.refresh_token:
+                                return synced
+                            return self._refresh_entry_impl(synced, force=force)
+                    if synced.access_token != entry.access_token or synced.refresh_token != entry.refresh_token:
                         return synced
                     return self._refresh_entry_impl(synced, force=force)
-            if synced.access_token != entry.access_token or synced.refresh_token != entry.refresh_token:
-                return synced
-            return self._refresh_entry_impl(synced, force=force)
+        except TimeoutError:
+            # Lost the cross-process auth-store lock race under heavy worker fan-out.
+            # Lock contention says nothing about credential validity: never propagate
+            # an uncaught TimeoutError or bench the entry (mirrors the Nous path).
+            logger.debug(
+                "%s refresh skipped: auth store lock busy; not benching entry %s",
+                self.provider, entry.id,
+            )
+            return self._resync_after_lock_timeout(entry)
+
+    @contextlib.contextmanager
+    def _borrowed_root_refresh_lock(self, entry: PooledCredential, timeout_seconds: float):
+        """Acquire the global-root auth.lock (inner, after profile lock) for borrowed single-use grants.
+
+        Two named profiles borrowing the same root ``openai-codex``, ``xai-oauth``, or
+        ``hermes_pkce`` grant otherwise hold only their own per-profile ``auth.lock`` during
+        the refresh POST, allowing concurrent single-use POSTs that revoke the token family.
+        Lock order matches ``hermes_cli.auth._provider_state_transaction``: active profile
+        lock outer, global-root lock inner.
+        """
+        if entry.source == "claude_code":
+            yield
+            return
+        try:
+            global_path = _guarded_global_root(auth_mod._global_auth_file_path())
+        except Exception:
+            global_path = None
+        if global_path is None or _same_path(global_path, auth_mod._auth_file_path()):
+            yield
+            return
+        is_borrowed = entry.id in getattr(self, "_borrowed_root_ids", ())
+        if not is_borrowed and self.provider in _TOKENS_SINGLETON_PROVIDERS and entry.source == "device_code":
+            try:
+                _, source_path = auth_mod._load_provider_state_with_source(
+                    auth_mod._load_auth_store(), self.provider
+                )
+                is_borrowed = source_path is not None and _same_path(source_path, global_path)
+            except Exception:
+                is_borrowed = False
+        if not is_borrowed:
+            yield
+            return
+        with _auth_store_lock(timeout_seconds=timeout_seconds, target_path=global_path):
+            # Invalidate the global-store mtime memo so the in-lock re-sync always sees
+            # the rotation committed by the lock holder that just released this lock.
+            auth_mod._global_auth_store_cache = None
+            yield
+
+    def _resync_after_lock_timeout(self, entry: PooledCredential) -> PooledCredential:
+        """Best-effort unlocked re-sync from atomic on-disk stores after a lock TimeoutError."""
+        try:
+            auth_mod._global_auth_store_cache = None
+            if self.provider == "anthropic":
+                if entry.source == "claude_code":
+                    return self._sync_anthropic_entry_from_credentials_file(entry)
+                return self._sync_entry_from_pool_store(entry)
+            if self.provider in _TOKENS_SINGLETON_PROVIDERS:
+                is_codex = self.provider == "openai-codex"
+                sources = ("device_code", "manual:device_code") if is_codex else ("device_code",)
+                if entry.source in sources:
+                    state = auth_mod._load_provider_state(auth_mod._load_auth_store(), self.provider)
+                    tokens = state.get("tokens") if isinstance(state, dict) else None
+                    if isinstance(tokens, dict) and (not is_codex or _codex_entry_tracks_singleton(entry, tokens)):
+                        store_access = tokens.get("access_token", "")
+                        store_refresh = tokens.get("refresh_token", "")
+                        if (
+                            store_refresh
+                            and store_refresh != (entry.refresh_token or "")
+                            and not _singleton_predates_entry(state, entry)
+                        ):
+                            updates: dict[str, Any] = {
+                                "access_token": store_access or entry.access_token,
+                                "refresh_token": store_refresh,
+                                **_CLEAR_STATUS,
+                            }
+                            if state.get("last_refresh"):
+                                updates["last_refresh"] = state["last_refresh"]
+                            return self._adopt(entry, **updates)
+                if self.provider == "xai-oauth":
+                    return self._sync_entry_from_pool_store(entry)
+        except Exception as exc:
+            logger.debug("Best-effort re-sync after lock timeout failed for %s/%s: %s", self.provider, entry.id, exc)
+        return entry
 
     def _claude_code_credentials_lock(self):
         """Cross-process lock keyed to the shared claude_code credentials file.
@@ -1761,10 +1849,30 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 logger.debug("%s OAuth refresh failed but auth.json has newer tokens — adopting", display)
                 return self._adopt(synced, **_MARK_OK)
             # Terminal error with no newer tokens: the stored refresh_token is
-            # dead. Clear it from auth.json so the next session does not
-            # re-seed the revoked credentials, and drop singleton-seeded
-            # entries from the pool (mirrors the Nous quarantine path).
+            # dead. For Codex, native `codex` CLI may have rotated the shared
+            # single-use token in ~/.codex/auth.json; attempt CLI recovery
+            # (mirroring `auth_codex._refresh_codex_auth_tokens`) before
+            # clearing auth.json and marking the credential DEAD.
             if getattr(auth_mod, terminal_fn_name)(exc):
+                if self.provider == "openai-codex" and entry.source == "device_code":
+                    try:
+                        from hermes_cli import auth_codex as auth_codex_mod
+                        imported = auth_codex_mod._recover_codex_tokens_from_cli(
+                            f"credential_pool refresh rejected: {getattr(exc, 'code', None) or 'auth_error'}",
+                            observed_access_token=entry.access_token or None,
+                        )
+                    except Exception as rec_exc:
+                        logger.debug("Codex CLI token recovery failed: %s", rec_exc)
+                        imported = None
+                    if imported and imported.get("access_token") and imported.get("refresh_token"):
+                        field_updates: dict[str, Any] = {
+                            "access_token": imported["access_token"],
+                            "refresh_token": imported["refresh_token"],
+                            **_MARK_OK,
+                        }
+                        if imported.get("last_refresh"):
+                            field_updates["last_refresh"] = imported["last_refresh"]
+                        return self._adopt(entry, **field_updates)
                 # WARNING, not debug: this is the moment a login is lost. At the default log level a
                 # silent quarantine looked like "I logged in once and Hermes keeps failing" (#113023).
                 logger.warning(

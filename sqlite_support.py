@@ -818,7 +818,7 @@ def open_db(
     synchronous_full: bool = False,
     row_factory=sqlite3.Row,
     check_same_thread: bool = True,
-    wal_lock_retries: int = 1,
+    wal_lock_retries: int = 4,
     initialize: Callable[[sqlite3.Connection], None] | None = None,
 ) -> sqlite3.Connection:
     """Open ``path`` (parent created), apply the PRAGMA set, run ``initialize``; closed if anything raises.
@@ -838,12 +838,13 @@ def open_db(
         conn.row_factory = row_factory
         conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
         if wal:
-            for attempt in range(wal_lock_retries):
+            attempts = max(1, int(wal_lock_retries))
+            for attempt in range(attempts):
                 try:
                     apply_wal_with_fallback(conn, db_label=db_label)
                     break
                 except sqlite3.OperationalError as exc:
-                    if str(exc).lower() != "database is locked" or attempt + 1 == wal_lock_retries:
+                    if str(exc).lower() != "database is locked" or attempt + 1 == attempts:
                         raise
                     time.sleep(0.01 * (2**attempt))
         if foreign_keys:
