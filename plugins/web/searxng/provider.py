@@ -6,8 +6,10 @@ Env: ``SEARXNG_URL=http://localhost:8080``.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from typing import Any, Dict
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -15,6 +17,17 @@ from agent.web_search_provider import query_fingerprint
 from plugins.web._common import BaseWebSearchProvider, provider_env, search_fail, setup_schema
 
 logger = logging.getLogger(__name__)
+
+
+def _is_loopback(url: str) -> bool:
+    """Whether the instance runs on this machine, where a proxy can only get in the way."""
+    host = urlsplit(url).hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class SearXNGWebSearchProvider(BaseWebSearchProvider):
@@ -33,6 +46,8 @@ class SearXNGWebSearchProvider(BaseWebSearchProvider):
             response = httpx.get(
                 f"{base_url}/search", params={"q": query, "format": "json", "pageno": 1},
                 headers={"Accept": "application/json"}, timeout=15,
+                # httpx ignores the macOS proxy exception list, so a system proxy would get loopback calls.
+                trust_env=not _is_loopback(base_url),
             )
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
