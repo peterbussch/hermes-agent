@@ -21,13 +21,20 @@ logger = logging.getLogger(__name__)
 
 def _is_loopback(url: str) -> bool:
     """Whether the instance runs on this machine, where a proxy can only get in the way."""
-    host = urlsplit(url).hostname or ""
-    if host == "localhost":
-        return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        host = urlsplit(url).hostname or ""
     except ValueError:
         return False
+    dns_host = host.removesuffix(".")
+    if dns_host == "localhost" or dns_host.endswith(".localhost"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped.is_loopback
+    return addr.is_loopback
 
 
 class SearXNGWebSearchProvider(BaseWebSearchProvider):

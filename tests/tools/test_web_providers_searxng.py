@@ -111,21 +111,32 @@ class TestSearXNGSearchProviderSearch:
         assert calls[0] == "http://localhost:8080/search", f"Got: {calls[0]}"
 
     def test_only_a_local_instance_bypasses_the_system_proxy(self, monkeypatch):
-        from plugins.web.searxng.provider import SearXNGWebSearchProvider
+        from plugins.web.searxng.provider import SearXNGWebSearchProvider, _is_loopback
 
+        cases = {
+            "http://localhost:8080": False,
+            "http://LOCALHOST:8080": False,
+            "http://localhost.:8080": False,
+            "http://searx.localhost:8080": False,
+            "http://127.0.0.1:8080": False,
+            "http://127.0.0.2:8080": False,
+            "http://[::1]:8080": False,
+            "http://[::ffff:127.0.0.1]:8080": False,
+            "https://searx.example.org": True,
+            "http://localhost.example.org": True,
+            "http://localhost@searx.example.org": True,
+            "http://127.0.0.1.example.org": True,
+            "http://127.0.0.1.:8080": True,
+        }
         seen = {}
-        for url in ("http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080", "https://searx.example.org"):
+        for url in cases:
             monkeypatch.setenv("SEARXNG_URL", url)
             with patch("httpx.get", return_value=self._make_mock_response({"results": []})) as get:
                 SearXNGWebSearchProvider().search("query", limit=5)
             seen[url] = get.call_args.kwargs["trust_env"]
 
-        assert seen == {
-            "http://localhost:8080": False,
-            "http://127.0.0.1:8080": False,
-            "http://[::1]:8080": False,
-            "https://searx.example.org": True,
-        }
+        assert seen == cases
+        assert _is_loopback("http://[::1:8080") is False
 
     def test_routine_log_fingerprints_query(self, monkeypatch, caplog):
         monkeypatch.setenv("SEARXNG_URL", "http://localhost:8080")
